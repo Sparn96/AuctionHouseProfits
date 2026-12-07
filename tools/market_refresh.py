@@ -139,7 +139,35 @@ def daily_references(path, market, end):
     return result
 
 
-def summarize(data, refs, daily):
+def sales_week(observations, end):
+    day = 86400000
+    closed = end // day
+    by_day = defaultdict(list)
+    for timestamp, sold in observations:
+        date = timestamp // day
+        if closed - 7 <= date < closed and sold is not None:
+            by_day[date].append(sold)
+    totals = [sum(hours) for hours in by_day.values() if len(hours) >= 18]
+    if len(totals) >= 3:
+        return [sum(total > 0 for total in totals), len(totals), median(totals)]
+
+
+def archived_sales_weeks(path, market, end):
+    if not path:
+        return {}
+    closed = end // 86400000 * 86400000
+    with sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True) as db:
+        rows = db.execute("SELECT item_id,t,sold FROM hourly WHERE market=? AND t>=? AND t<? "
+                          "ORDER BY item_id,t", (market, closed - 7*86400000, closed))
+        result = {}
+        for ident, group in groupby(rows, key=lambda row: row[0]):
+            week = sales_week(((t, sold) for _, t, sold in group), end)
+            if week:
+                result[ident] = week
+        return result
+
+
+def summarize(data, refs, daily, weeks):
     fields = data["f"]
     result = {}
     for item in data["items"]:
@@ -149,8 +177,14 @@ def summarize(data, refs, daily):
         fallback = (round(median(prices)) if len(prices) >= 8 else None, len(prices), None, None, 1, 0)
         historical = refs.get(ident)
         typical, samples, buy, sell, days, _ = historical if historical and historical[0] else fallback
+        volumes = item.get("v") or []
+        observed = [v for v in volumes if v is not None]
+        active = sum(v > 0 for v in observed)
+        if not observed or sum(observed) != m["vol24"] or active > (m["flowHours"] or 0):
+            active = None
         result[ident] = [item.get("name"), m["ask"], m["listed"], typical, samples, m["vol24"],
-                         m["flowHours"], buy, sell, days, item.get("sell"), *daily.get(ident, [])]
+                         m["flowHours"], buy, sell, days, item.get("sell"), *daily.get(ident, [None]*3),
+                         m.get("avgListed24"), active, *weeks.get(ident, [])]
     return {"stamp": data["t"] // 1000, "items": result}
 
 
@@ -203,18 +237,23 @@ def main():
         if overview["house"]["key"] != key:
             raise ValueError("Unexpected market")
         refs = archive_references(args.history, key, overview["t"], zone)
+        weeks = archived_sales_weeks(args.history, key, overview["t"])
         for ident in sorted(ids):
             if ident not in refs or refs[ident][1] < 48 or refs[ident][4] < 4 or refs[ident][5] < 48:
                 endpoint = f"m/{key}/item/{ident}?hours=168"
                 series = fetch(args.cache, endpoint, 3600)["series"]
                 if series["t"] and series["t"][-1] >= overview["t"] - 86400000:
+                    if ident not in weeks:
+                        week = sales_week(zip(series["t"], series["sold"], strict=True), overview["t"])
+                        if week:
+                            weeks[ident] = week
                     fetched = reference(series, zone)
                     existing = refs.get(ident)
                     if existing and existing[0] and existing[4] > fetched[4]:
                         refs[ident] = (*existing[:3], fetched[3], existing[4], fetched[5])
                     else:
                         refs[ident] = fetched
-        houses[house] = summarize(overview, refs, daily_references(args.history, key, overview["t"]))
+        houses[house] = summarize(overview, refs, daily_references(args.history, key, overview["t"]), weeks)
     dst = args.addons / "AuctionHouseProfitsMarkets"
     atomic(dst / "Markets.lua", "AuctionHouseProfitsMarkets = " + lua({
         "market": "1/PvE/Alliance", "timezone": args.timezone, "houses": houses, "catalog": data}) + "\n")

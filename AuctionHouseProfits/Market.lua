@@ -53,6 +53,19 @@ local function localMedian(book, id, now)
     if n >= 8 then return (values[math.ceil(n/2)] + values[math.floor(n/2)+1])/2, n end
 end
 
+-- Grades describe movement of units across the whole house in the trailing 24h.
+-- Keep partial windows conservative: do not project missing hours into sales.
+K.movementLabels = {[0]="Unrated", "D · Quiet", "C · Slow", "B · Steady", "A · Fast"}
+function K.Movement(q)
+    if not q.flowFresh or not q.hours or q.hours < 12 or not q.volume then return 0 end
+    if q.volume == 0 then return 1 end
+    if not q.avgListed or q.avgListed <= 0 or not q.activeHours then return 0 end
+    local turnover = q.volume / q.avgListed
+    if q.volume >= 24 and turnover >= 1 and q.activeHours >= q.hours / 2 then return 4 end
+    if q.volume >= 6 and turnover >= .25 and q.activeHours >= q.hours / 4 then return 3 end
+    return 2
+end
+
 function K.Quote(c, id, h)
     local found = c.quotes[h][id]
     if found then return found end
@@ -64,8 +77,11 @@ function K.Quote(c, id, h)
         q.ask, q.stock, q.typical, q.samples, q.volume, q.hours = row[2], row[3], row[4], row[5], row[6], row[7]
         q.longLow, q.longMarket, q.longDays = row[12], row[13], row[14]
         q.buyHour, q.sellHour, q.days, q.stamp = row[8], row[9], row[10], market.stamp
+        q.avgListed, q.activeHours = row[15], row[16]
+        q.saleDays, q.coveredDays, q.medianSold = row[17], row[18], row[19]
         q.source = "public snapshot"
         q.flowFresh = c.now - market.stamp <= 7200 and c.now >= market.stamp
+        q.publicFresh = q.flowFresh
         if c.now - market.stamp > 7 * 86400 then q.typical, q.buyHour, q.sellHour = nil, nil, nil end
     end
     if scan and (not market or scan.time >= market.stamp) then
@@ -89,8 +105,11 @@ function K.Quote(c, id, h)
         if activity.confident and activity.span > 0 then
             q.volume, q.hours = activity.bought, math.floor(activity.span / 3600)
             q.flowFresh, q.flowSource = true, "local order books"
+            -- Local rescans can span hours, so they cannot establish hourly frequency.
+            q.avgListed, q.activeHours = activity.avgQty, nil
         end
     end
+    q.movement = K.Movement(q)
     q.demand = q.flowFresh and (q.volume or 0) > 0 and (q.hours or 0) >= 8
     if q.ask and q.typical then q.ratio = q.ask / q.typical end
     if q.ask and q.typical and q.fresh then
@@ -125,7 +144,7 @@ function K.Route(c, id)
         if buy.fresh and buy.ask and sell.target and sell.demand then
             local gain = math.floor(sell.target * c.keep[dest]) - buy.ask
             if gain > 0 and buy.ask <= c.budget and (not best or gain > best.gain) then
-                best = {from = h, to = dest, cost = buy.ask, target = sell.target, gain = gain}
+                best = {from = h, to = dest, cost = buy.ask, target = sell.target, gain = gain, movement = sell.movement}
             end
         end
     end
@@ -146,7 +165,7 @@ local function sale(c, id, units)
         local q = K.Quote(c, id, h)
         if q.target and q.demand then
             local net = math.floor(q.target * units * c.keep[h])
-            if not best or net > best.net then best = {house = h, net = net, target = q.target, hour = q.sellHour} end
+            if not best or net > best.net then best = {house = h, net = net, target = q.target, hour = q.sellHour, movement = q.movement} end
         end
     end
     return best

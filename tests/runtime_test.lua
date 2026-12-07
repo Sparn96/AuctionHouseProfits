@@ -1416,6 +1416,18 @@ test("Auctionator vendor import and late merchant stock reach the existing Profi
     AUCTIONATOR_VENDOR_PRICE_CACHE, MERCHANT=old,inventory
 end)
 
+test("movement grades need sales volume, regular buyers, supply and fresh coverage", function()
+    local grade=ns.Market.Movement
+    local function rank(v, avg, active, hours)
+        return grade({flowFresh=true,volume=v,avgListed=avg,activeHours=active,hours=hours or 24})
+    end
+    assert(rank(48,48,12)==4 and rank(6,24,6)==3)
+    assert(rank(100,10,1)==2 and rank(30,500,18)==2 and rank(1,1,1)==2)
+    assert(rank(0,100,0)==1 and rank(nil,100,0)==0 and rank(10,nil,5)==0)
+    assert(rank(9,12,9,11)==0 and rank(100,1,nil)==0)
+    assert(grade({flowFresh=false,volume=100,avgListed=4,activeHours=18,hours=24})==0)
+end)
+
 test("market, materials and schedule work from the Profits entry point", function()
     local K,V=ns.Market,ns.MarketPanel
     local oldDate,oldFeed=date,AuctionHouseProfitsMarkets
@@ -1445,6 +1457,20 @@ test("market, materials and schedule work from the Profits entry point", functio
     AuctionHouseProfitsMarkets.houses.faction.items[product]=quote("Output",50,50)
     assert(K.Craft(K:Context(now),sell,1).action=="Sell materials if owned")
     assert(not K.Route(K:Context(now+7201),input),"stale prices cannot rank")
+    -- A thin, lucrative flip must fall behind the regular seller in the default list.
+    local neutral=AuctionHouseProfitsMarkets.houses.neutral.items
+    local faction=AuctionHouseProfitsMarkets.houses.faction.items
+    faction[input][15],faction[input][16]=40,20
+    neutral[input][15],neutral[input][16]=45,16
+    faction[product]=quote("Output",100,100)
+    neutral[product]=quote("Output",1200,1200)
+    neutral[product][6],neutral[product][15],neutral[product][16]=1,200,1
+    V:Open(); V.tabs.Markets:GetScript("OnClick")()
+    assert(V.all[1].id==input and V.rows[1].name:GetText():find("%[A%]"))
+    V.sorts.Markets=2; V:Refresh(); assert(V.all[1].id==product)
+    V.sorts.Markets=4; V:Refresh()
+    assert(V.all[1].id==input and V.rows[1].value:GetText()=="70 units")
+    V.sorts.Markets=1
     local prior=AUCTIONATOR_SHOPPING_LISTS
     AUCTIONATOR_SHOPPING_LISTS={{name="Reagents",items={'"Forge test metal"'}}}
     ns.UI.selected=input

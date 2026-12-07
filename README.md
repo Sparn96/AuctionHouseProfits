@@ -40,6 +40,20 @@ Open **Profits → Markets**, or type `/ahp markets` from anywhere. The gold bud
 - **Schedule** saves each job, batch size, due time and progress for your character. Enter the batch count and local date/time on a recipe, then click **Schedule**. Select a saved job to update it, advance from buying through crafting and listing, or remove it. Scheduling also requests deeper timing data for its inputs and output.
 - **Auctionator** supplies cached vendor purchase costs, item price history, posting history and shopping-list search terms. Imported vendor prices already reflect the price seen and receive no additional reputation discount. Merchant observations take precedence. Vendor payout is displayed separately. Unknown payouts remain unknown. The optional private Auctionator import makes item histories, vendor costs, lists and postings available after disabling Auctionator. Its Lua file belongs only in your local market-data companion. Personal postings are asking prices. Daily Auctionator prices retain their original pooled-house provenance.
 
+### Which items move
+
+Open **Profits → Markets**. The list defaults to profitable flips ranked by the destination’s movement grade, then by profit per unit. Use the dropdown above the list to rank all items on **Alliance** or **Blackwater** independently, or to sort flips by profit alone. **Recipes** grades the output at the suggested selling house and shows both houses’ movement and batch margins.
+
+| Grade | Inferred units sold in 24h | Units sold / average units listed | Share of observed hours with sales |
+| --- | ---: | ---: | ---: |
+| A · Fast | ≥24 | ≥1× | ≥½ |
+| B · Steady | ≥6 | ≥¼× | ≥¼ |
+| C · Slow | Positive sales below one or more B thresholds | | |
+| D · Quiet | Zero measured sales | | |
+| ? · Unrated | Stale snapshot, fewer than 12 observed hours, or missing evidence | | |
+
+A and B require all three conditions. Grades describe the house-wide market at prevailing prices. Your price, competition and stack size affect whether your listing sells. For items with hourly history, the detail also reports days with sales and median units per covered day across the last seven complete UTC dates. At least three dates with 18 measured hours each are required. A batch larger than the destination’s observed 24-hour volume gets a warning.
+
 ### Refresh the public market data
 
 Run `python3 tools/market_refresh.py` in this checkout and use `/reload` in WoW. On the first run the updater can discover a single Steam Forever install, or pass the path to `_forever_/Interface/AddOns`. Restart the client if the newly installed **Auction House Profits Market Data** companion does not appear. Public prices are scoped to US Normal Alliance and Blackwater. The recipe catalog and local house scans also work without the companion. The updater uses Python 3.10+ with a system timezone database.

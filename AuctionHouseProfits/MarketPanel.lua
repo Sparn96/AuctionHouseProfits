@@ -4,6 +4,24 @@ local V = {mode = "Markets", page = 1, query = ""}
 ns.MarketPanel = V
 local ROWS = 13
 local money = U.Money
+local grade = {[0]="?", "D", "C", "B", "A"}
+local function movementLine(q)
+    if not q.flowFresh then return "Movement unrated · refresh market data" end
+    local detail = "Movement "..K.movementLabels[q.movement]
+    if q.volume ~= nil then detail = detail.." · "..q.volume.." inferred units sold in 24h" end
+    if q.activeHours and q.hours then
+        detail = detail..string.format(" · sales in %d/%d hours",q.activeHours,q.hours)
+    elseif q.hours then
+        detail = detail.." · "..q.hours.." observed hours"
+    end
+    if q.flowSource then detail = detail.." · "..q.flowSource end
+    return detail
+end
+local function weeklyLine(q)
+    if q.coveredDays and q.publicFresh then
+        return string.format("Past week · sales on %d/%d covered days · median %g units/day",q.saleDays,q.coveredDays,q.medianSold)
+    end
+end
 local function label(c, h) return h == "faction" and c.faction or K.labels[h] or h end
 local function clockWindow(h)
     return h and string.format("%02d:00–%02d:00", h, (h+4)%24) or "more history needed"
@@ -107,6 +125,17 @@ function V:Build()
     end)
     self.status = text(w,566,-77,264)
     self.listHeader = text(w,16,-109,300,"GameFontNormal")
+    self.sortBy = CreateFrame("DropdownButton",nil,w,"WowStyle1DropdownTemplate")
+    self.sortBy:SetSize(303,22); self.sortBy:SetPoint("TOPLEFT",16,-99)
+    self.sortBy:SetupMenu(function(_,root)
+        for i,choice in ipairs(V.sortChoices) do
+            root:CreateRadio(choice,function() return V.sortIndex==i end,function()
+                V.sorts[V.mode],V.selected,V.job,V.page=i,nil,nil,1
+                V:Refresh()
+            end)
+        end
+    end)
+    self.sorts={}
     self.rows = {}
     for i=1,ROWS do
         local b = CreateFrame("Button",nil,w)
@@ -219,8 +248,15 @@ function V:Refresh()
     self.choices=choices
     self.filter:SetDefaultText(choices[self.filterIndex+1]); self.filter:SetShown(self.mode~="Schedule")
     local rows, q={},self.query
-    local function add(id,name,score,tag,job)
-        rows[#rows+1]={id=id,name=name,score=score,tag=tag,job=job}
+    self.sortChoices=self.mode=="Markets" and {"Flips · movement, then profit","Flips · highest profit",
+        c.faction.." · item movement","Blackwater · item movement"} or {"Crafts · movement, then margin","Crafts · highest margin"}
+    self.sortIndex=self.sorts[self.mode] or 1
+    self.sortBy:SetShown(self.mode~="Schedule")
+    self.listHeader:SetShown(self.mode=="Schedule")
+    self.sortBy:SetDefaultText(self.sortChoices[self.sortIndex])
+    local rankedHouse=self.mode=="Markets" and K.houses[self.sortIndex-2]
+    local function add(id,name,score,tag,job,movement)
+        rows[#rows+1]={id=id,name=name,score=score,tag=tag,job=job,movement=movement}
     end
     if self.mode=="Markets" then
         local ids={}
@@ -238,8 +274,14 @@ function V:Refresh()
                 local keep=not list
                 if list then for _,term in ipairs(list.terms) do if matches(name,term) then keep=true; break end end end
                 if keep then
-                    local r=K.Route(c,id)
-                    add(id,name,r and r.gain,r and money(r.gain,true,true))
+                    if rankedHouse then
+                        local quote=K.Quote(c,id,rankedHouse)
+                        local volume=quote.flowFresh and quote.volume
+                        add(id,name,volume,volume and (volume.." units"),nil,quote.movement)
+                    else
+                        local r=K.Route(c,id)
+                        add(id,name,r and r.gain,r and money(r.gain,true,true),nil,r and r.movement)
+                    end
                 end
             end
         end
@@ -251,8 +293,8 @@ function V:Refresh()
                     (self.filterIndex==1 and book and book.names[r[1]])) and
                     (q=="" or tostring(id)==q or tostring(r[3])==q or matches(r[1],q) or matches(r[2],q)) then
                     local v=K.Craft(c,r,1)
-                    local rank=v.action=="Buy and craft" and v.gain or nil
-                    add(id,r[1],rank,v.gain and money(v.gain,true,true))
+                    local rank=(v.action=="Buy and craft" or v.action=="Craft margin only") and v.gain or nil
+                    add(id,r[1],rank,v.gain and money(v.gain,true,true),nil,v.sale and v.sale.movement)
                 end
             end
         end
@@ -265,6 +307,11 @@ function V:Refresh()
         end
     end
     table.sort(rows,function(a,b)
+        if (a.score~=nil) ~= (b.score~=nil) then return a.score~=nil end
+        if self.mode~="Schedule" and self.sortIndex~=2 and a.score~=nil then
+            local am,bm=a.movement or 0,b.movement or 0
+            if am~=bm then return am>bm end
+        end
         if a.score~=b.score then return (a.score or -math.huge)>(b.score or -math.huge) end
         if a.name~=b.name then return a.name<b.name end
         return tostring(a.id)<tostring(b.id)
@@ -282,7 +329,10 @@ function V:DrawList()
     local pages=math.max(1,math.ceil(#self.all/ROWS)); self.page=math.max(1,math.min(pages,self.page))
     for i,b in ipairs(self.rows) do
         local row=self.all[(self.page-1)*ROWS+i]; b.row=row; b:SetShown(row~=nil)
-        if row then b.name:SetText(row.name); b.value:SetText(row.tag or "—") end
+        if row then
+            b.name:SetText((row.movement and ("["..grade[row.movement].."]  ") or "")..row.name)
+            b.value:SetText(row.tag or "—")
+        end
     end
     self.prev:SetEnabled(self.page>1); self.next:SetEnabled(self.page<pages)
     self.pages:SetText(self.page.." / "..pages.." · "..#self.all.." results")
@@ -318,7 +368,12 @@ function V:Detail()
                 compare[#compare+1]=string.format("%s %+.0f%%",label(c,h),(checked/q.typical-1)*100)
             end
             if q.stamp then line((q.source or "").." · "..date("%b %d %H:%M",q.stamp).." local · "..(q.stock or 0).." listed") end
-            line("Inferred sales (24h) "..(q.volume or "unknown").."    Observed flow "..(q.hours or "—").."h"..(q.flowSource and (" · "..q.flowSource) or ""))
+            line(movementLine(q))
+            local week=weeklyLine(q)
+            if week then line(week) end
+            if q.flowFresh and q.avgListed and q.avgListed>0 and q.volume then
+                line(string.format("   %g units listed on average · %.2fx stock turnover",q.avgListed,q.volume/q.avgListed))
+            end
             line("Cheapest window "..clockWindow(q.buyHour).."   ·   Busiest "..clockWindow(q.sellHour))
             line("")
         end
@@ -356,6 +411,9 @@ function V:Detail()
         end
         local pooled=ns.Prices:DailyHistory(id)
         if pooled[1] then line("Auctionator pooled low–high · "..pooled[1].date.." · "..money(pooled[1].minSeen).."–"..money(pooled[1].maxSeen)) end
+        line("A · Fast: 24+ units, 1x stock turnover and sales in half the observed hours.")
+        line("B · Steady: 6+ units, 0.25x turnover and sales in a quarter of observed hours.")
+        line("C · Slow: some movement. D · Quiet: zero inferred units. Grading needs at least 12 observed hours.")
         line("Timing windows: "..(c.zone or "unavailable")..".")
     elseif recipe then
         local n=tonumber(self.count:GetText())
@@ -365,6 +423,21 @@ function V:Detail()
         local book=(K:State().books or {})[recipe[2]]
         if book and book.names[recipe[1]] then line("Learned · "..recipe[2].." "..(book.rank or "")) end
         line(recipe[2].." · "..n.." craft(s) · "..v.qty.." output · "..v.action)
+        if recipe[3]>0 then
+            for _,h in ipairs(K.houses) do
+                local quote=K.Quote(c,recipe[3],h)
+                line(label(c,h).." · "..movementLine(quote))
+                local week=weeklyLine(quote)
+                if week then line("   "..week) end
+                if quote.target and v.cost and quote.demand then
+                    local margin=math.floor(quote.target*v.qty*c.keep[h])-v.cost
+                    line("   Target "..money(quote.target).." each · margin "..money(margin,true,true).." for "..n.." craft(s)")
+                end
+                if v.sale and v.sale.house==h and quote.flowFresh and quote.volume and v.qty>quote.volume then
+                    line("   Your batch exceeds the entire house’s inferred sales in the last 24h.")
+                end
+            end
+        end
         if self.job then line(K.stages[self.job.stage].." · due "..date("%b %d %H:%M",self.job.due).." local") end
         line("")
         for _,mat in ipairs(v.materials) do

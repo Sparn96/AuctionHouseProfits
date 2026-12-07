@@ -8,10 +8,28 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from market_refresh import archive_references, daily_references, reference
+from market_refresh import archive_references, daily_references, reference, summarize, sales_week
 
 
 class MarketHistoryTest(unittest.TestCase):
+    def test_activity_keeps_missing_hours_distinct_from_no_sales(self):
+        fields = ["ask", "listed", "vol24", "flowHours", "avgListed24"]
+        item = {"id": 7, "s": [], "v": [3, None, 0, 2], "o": [800, 10, 5, 3, 12]}
+        data = {"t": 9000, "f": fields, "items": [item]}
+        row = summarize(data, {}, {}, {7: [4, 6, 7.5]})["items"][7]
+        self.assertEqual(row[11:], [None, None, None, 12, 2, 4, 6, 7.5])
+        item["v"] = [None, 0]
+        self.assertIsNone(summarize(data, {}, {}, {})["items"][7][15])
+
+    def test_week_excludes_today_and_days_with_sparse_flow(self):
+        day, hour = 86400000, 3600000
+        rows = [(d*day+h*hour, sold) for d, hours, sold in
+                [(2,24,100), (3,18,0), (4,18,1), (7,17,10), (9,24,2), (10,23,20)]
+                for h in range(hours)]
+        rows.append((7*day+17*hour,None))
+        self.assertEqual(sales_week(rows,10*day+23*hour), [2,3,18])
+        self.assertIsNone(sales_week(rows[:24],10*day))
+
     def test_windows_use_repeated_dates_and_observed_sales(self):
         zone = ZoneInfo("America/Los_Angeles")
         start = datetime(2026, 12, 1, tzinfo=zone)

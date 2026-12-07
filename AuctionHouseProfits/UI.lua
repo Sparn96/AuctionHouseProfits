@@ -282,6 +282,23 @@ function U:Build()
     local markets = button(top, "markets", "Markets", 76)
     markets:SetPoint("RIGHT", sniper, "LEFT", -5, 0)
     markets:SetScript("OnClick", function() ns.MarketPanel:Open(U.selected) end)
+    markets:SetScript("OnEnter", function(self)
+        if not GameTooltip then return end
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:AddLine("Market movement")
+        if U.selected then
+            local market = ns.Market
+            local ctx = market:Context(time())
+            for _, house in ipairs(market.houses) do
+                local q = market.Quote(ctx, U.selected, house)
+                local name = house == "faction" and ctx.faction or market.labels[house]
+                GameTooltip:AddDoubleLine(name, market.movementLabels[q.movement])
+            end
+        end
+        GameTooltip:AddLine("Open Markets to compare sales volume, stock turnover and profitable crafts.", 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    markets:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
     self.marketsButton = markets
     local status = text(top, "GameFontDisableSmall")
     status:SetPoint("RIGHT", markets, "LEFT", -3, 0)
