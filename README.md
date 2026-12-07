@@ -54,6 +54,8 @@ Open **Profits → Markets**. The list defaults to profitable flips ranked by th
 
 A and B require all three conditions. Grades describe the house-wide market at prevailing prices. Your price, competition and stack size affect whether your listing sells. For items with hourly history, the detail also reports days with sales and median units per covered day across the last seven complete UTC dates. At least three dates with 18 measured hours each are required. A batch larger than the destination’s observed 24-hour volume gets a warning.
 
+On Auctionator’s **Auction** tooltip line, the blue entry compares its displayed unit price with your faction’s typical price. The yellow entry compares it with Blackwater’s typical price. Each letter is that house’s movement grade. A minus sign means the price is below typical. A dash means the baseline is unavailable, and a question mark means activity is unrated. Stack tooltips use the same per-unit comparison. House baselines are for the base item ID.
+
 ### Refresh the public market data
 
 Run `python3 tools/market_refresh.py` in this checkout and use `/reload` in WoW. On the first run the updater can discover a single Steam Forever install, or pass the path to `_forever_/Interface/AddOns`. Restart the client if the newly installed **Auction House Profits Market Data** companion does not appear. Public prices are scoped to US Normal Alliance and Blackwater. The recipe catalog and local house scans also work without the companion. The updater uses Python 3.10+ with a system timezone database.

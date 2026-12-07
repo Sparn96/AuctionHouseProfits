@@ -4,7 +4,6 @@ local V = {mode = "Markets", page = 1, query = ""}
 ns.MarketPanel = V
 local ROWS = 13
 local money = U.Money
-local grade = {[0]="?", "D", "C", "B", "A"}
 local function movementLine(q)
     if not q.flowFresh then return "Movement unrated · refresh market data" end
     local detail = "Movement "..K.movementLabels[q.movement]
@@ -330,7 +329,7 @@ function V:DrawList()
     for i,b in ipairs(self.rows) do
         local row=self.all[(self.page-1)*ROWS+i]; b.row=row; b:SetShown(row~=nil)
         if row then
-            b.name:SetText((row.movement and ("["..grade[row.movement].."]  ") or "")..row.name)
+            b.name:SetText((row.movement and ("["..K.movementGrades[row.movement].."]  ") or "")..row.name)
             b.value:SetText(row.tag or "—")
         end
     end

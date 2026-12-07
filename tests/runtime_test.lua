@@ -1509,6 +1509,50 @@ test("private Auctionator snapshot remains readable with the source addon disabl
     Auctionator, AUCTIONATOR_VENDOR_PRICE_CACHE, AUCTIONATOR_SHOPPING_LISTS, date=old,cache,lists,oldDate
 end)
 
+test("Auctionator item tooltip appends per-house percentages and grades to its own price", function()
+    local old, feed = Auctionator, AuctionHouseProfitsMarkets
+    local enabled, unit, bound = true, 845, false
+    local tip = {lines=0, GetName=function() return "CompareTip" end, NumLines=function(self) return self.lines end}
+    function tip:AddDoubleLine(left, right)
+        self.lines=self.lines+1
+        _G["CompareTipTextLeft"..self.lines]={GetText=function() return left end}
+        _G["CompareTipTextRight"..self.lines]={GetText=function() return right end, SetText=function(_,s) right=s end}
+    end
+    local auction = {}
+    Auctionator={Tooltip=auction, Locales={Apply=function() return "Auktion" end},
+        Config={Options={AUCTION_TOOLTIPS="auction"}, Get=function() return enabled end}}
+    function auction.AddAuctionTip(frame, amount, countText, blocked)
+        if enabled and not blocked then frame:AddDoubleLine("Auktion"..countText, amount and ("coins"..amount) or "Unknown") end
+    end
+    function auction.ShowTipWithPricingDBKey(frame, keys, link, count)
+        frame:AddDoubleLine("Vendor", "coins1")
+        auction.AddAuctionTip(frame, unit and unit*(count or 1), count and (" x"..count) or "", bound)
+        frame:AddDoubleLine("Average", "coins90")
+    end
+    local now=time()
+    local faction={stamp=now,items={[11137]={"Vision Dust",5000,100,1000,40,60,24,[15]=50,[16]=20}}}
+    local neutral={stamp=now,items={[11137]={"Vision Dust",900,100,650,40,1,24,[15]=50,[16]=1}}}
+    AuctionHouseProfitsMarkets={market=ns.Prices:MarketKey("faction"),houses={faction=faction,neutral=neutral}}
+    W.event("ADDON_LOADED","Auctionator")
+    W.event("ADDON_LOADED","Auctionator")
+    local function hover(count, id)
+        auction.ShowTipWithPricingDBKey(tip,{tostring(id or 11137)},"item:"..(id or 11137),count)
+        return _G["CompareTipTextRight"..(tip.lines-1)]:GetText()
+    end
+    local suffix=" (|cff69b5ff-16% A|r, |cffffd24d+30% C|r)"
+    assert(hover()=="coins845"..suffix)
+    assert(CompareTipTextRight1:GetText()=="coins1" and CompareTipTextRight3:GetText()=="coins90")
+    assert(hover(20)=="coins16900"..suffix)
+    assert(hover(1,991299)=="coins845 (|cff69b5ff— ?|r, |cffffd24d— ?|r)")
+    neutral.stamp=now-7201
+    assert(hover()=="coins845 (|cff69b5ff-16% A|r, |cffffd24d+30% ?|r)")
+    unit=nil; assert(hover()=="Unknown")
+    unit=845; enabled=false; assert(hover()=="coins1")
+    enabled=true; bound=true; assert(hover()=="coins1")
+    for i=1,tip.lines do _G["CompareTipTextRight"..i],_G["CompareTipTextLeft"..i]=nil,nil end
+    Auctionator,AuctionHouseProfitsMarkets=old,feed
+end)
+
 test("no errors were reported", function()
     assert(#W.errors == 0, W.errors[1])
 end)

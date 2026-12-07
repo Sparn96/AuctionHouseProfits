@@ -55,6 +55,7 @@ end
 
 -- Grades describe movement of units across the whole house in the trailing 24h.
 -- Keep partial windows conservative: do not project missing hours into sales.
+K.movementGrades = {[0]="?", "D", "C", "B", "A"}
 K.movementLabels = {[0]="Unrated", "D · Quiet", "C · Slow", "B · Steady", "A · Fast"}
 function K.Movement(q)
     if not q.flowFresh or not q.hours or q.hours < 12 or not q.volume then return 0 end
