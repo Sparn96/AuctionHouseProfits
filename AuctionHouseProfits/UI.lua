@@ -295,7 +295,6 @@ function U:Build()
                 GameTooltip:AddDoubleLine(name, market.movementLabels[q.movement])
             end
         end
-        GameTooltip:AddLine("Open Markets to compare sales volume, stock turnover and profitable crafts.", 1, 1, 1, true)
         GameTooltip:Show()
     end)
     markets:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
@@ -668,6 +667,26 @@ function U:BuildDetail(body)
     end
     self.cards.faction = card(0, FACTION_COLOR)
     self.cards.neutral = card(270, NEUTRAL_COLOR)
+    for venue, c in pairs(self.cards) do
+        c.frame:EnableMouse(true)
+        c.frame:SetScript("OnEnter",function(frame)
+            local a=U.current
+            if not GameTooltip or not a then return end
+            local r=a[venue]
+            GameTooltip:SetOwner(frame,"ANCHOR_RIGHT")
+            GameTooltip:AddLine(venue=="faction" and "Faction auction house" or "Blackwater auction house")
+            GameTooltip:AddDoubleLine("Auction cut",pct(M.CutRate(a.rules,venue)))
+            GameTooltip:AddDoubleLine("Duration",M.DURATION_HOURS[a.duration].."h")
+            GameTooltip:AddDoubleLine("Deposit",Money(r and r.deposit or a.deposit[venue]))
+            if r and a.venuePrices[venue] then
+                GameTooltip:AddDoubleLine("Profit per unit",Money(r.profitUnit,true,true))
+                GameTooltip:AddDoubleLine("Margin / ROI",pct(r.margin).." / "..pct(r.roi))
+                GameTooltip:AddDoubleLine("Expected deposit loss",Money(r.lost))
+            end
+            GameTooltip:Show()
+        end)
+        c.frame:SetScript("OnLeave",function() if GameTooltip then GameTooltip:Hide() end end)
+    end
     self.activityCard = card(270, { .91, .74, .33 })
     -- Its explanations run to two lines (line2 is empty when they do).
     self.activityCard.line1:SetWordWrap(true)
@@ -816,7 +835,7 @@ function U:BuildChart(content, x, y)
     row(0, "Date", "Low / unit", "High / unit", "Peak listed")
     for i = 1, 5 do rows[i] = row(-16 * i, "", "", "", "") end
     local message = cell("", 0, -35, CHART_W)
-    local note = cell("Range of the cheapest listings seen each day.\nAuctionator pools scans across auction houses.", 0, -117, CHART_W)
+    local note = cell("", 0, -117, CHART_W)
     note:SetWordWrap(true)
     local function pageButton(label, left, step)
         local b = textTab(daily, label, function() U.dailyPage = (U.dailyPage or 1) + step; U:RefreshDetail() end)
@@ -867,15 +886,14 @@ function U:RefreshChart(a)
         local pages = math.max(1, math.ceil(#entries / #d.rows))
         local page = math.max(1, math.min(self.dailyPage or 1, pages))
         self.dailyPage = page
-        d.page:SetText(#entries > 0 and (page .. " / " .. pages) or "")
+        d.page:SetText(pages > 1 and (page .. " / " .. pages) or "")
         d.newer:SetShown(page > 1)
         d.older:SetShown(page < pages)
         d.message:SetText(message or "")
         local reference, visits = P:HistoryReference()
         visits = visits and visits[a.id]
         local days = reference and reference[a.id]
-        d.note:SetText(days and "Daily cheapest asks. A? Alliance · B? Blackwater\nEstimated from scan visits or hourly asks. Blank = unresolved."
-            or "Range of the cheapest listings seen each day.\nAuctionator pools scans across auction houses.")
+        d.note:SetText(#entries==0 and "" or (days and "Pooled asks · A? likely Alliance · B? likely Blackwater" or "Pooled asks across auction houses"))
         local function observedPrice(value, hints, visit)
             local house = visit and visit[value] or hints and hints[value]
             local suffix = house == 1 and " A?" or house == 2 and " B?" or house == 3 and " A/B?" or ""
@@ -1314,8 +1332,6 @@ function U:RefreshDetail()
         if a.vendor.limited then subParts[#subParts + 1] = "limited supply" end
         local others = #a.offers - 1
         if others > 0 then subParts[#subParts + 1] = others .. (others == 1 and " other vendor" or " other vendors") end
-    else
-        subParts[#subParts + 1] = "Item " .. id .. ", no vendor recorded"
     end
     subParts[#subParts + 1] = count(a.bagCount) .. " in bags"
     if a.sales then
@@ -1381,33 +1397,28 @@ function U:RefreshDetail()
     self:Caption(inputs.duration, U.DurationLabel(a.duration))
 
     -- Cards
-    local hours = M.DURATION_HOURS[a.duration]
-    local stackText = a.stacks == 1 and ("1 stack of " .. a.stackSize) or (a.stacks .. " stacks of " .. a.stackSize)
+    local unitsListed = a.stacks*a.stackSize
     for _, venue in ipairs(M.VENUES) do
         local card, r = self.cards[venue], a[venue]
         local cut = M.CutRate(a.rules, venue) * 100
         local here = P.ahOpen and a.venue == venue and color(GOOD, "  you're here") or ""
-        card.head:SetText(string.format("%s AH · %s%% cut · %dh", venue == "faction" and "Faction" or "Neutral", cut, hours) .. here)
+        card.head:SetText(string.format("%s · %s%% cut", venue == "faction" and "Faction AH" or "Blackwater", cut) .. here)
         local target = a.venuePrices[venue]
         local source = a.priceKind == "yours" and "Your price " or "List at "
         if venue == a.venue and a.priceKind == "market" and a.market and a.market.source ~= "scan" then source = a.market.label .. " " end
         local targetLabel = target and (source .. Money(target)) or "No price for this house"
         if r and target then
-            card.profit:SetText(Money(r.profitTotal, true, true) .. color(MUTED, "  for " .. stackText))
-            card.line1:SetText("Per unit " .. Money(r.profitUnit, true, true) .. "   Margin " .. pct(r.margin) .. "   ROI " .. pct(r.roi))
-            card.line2:SetText(targetLabel .. " · Break-even " .. Money(math.ceil(r.breakEvenUnit)))
-            local depNote = a.gameDepositVenue == venue and " (from game)" or ""
-            card.line3:SetText("Deposit " .. Money(r.deposit) .. depNote .. " · expect to lose " .. Money(r.lost))
+            card.profit:SetText(Money(r.profitTotal,true,true)..color(MUTED," profit"))
+            card.line1:SetText(targetLabel.." × "..unitsListed)
+            card.line2:SetText("Break-even "..Money(math.ceil(r.breakEvenUnit)).." / unit")
         elseif r then
-            card.profit:SetText(color(MUTED, "Set your price"))
-            card.line1:SetText("Break-even " .. Money(math.ceil(r.breakEvenUnit)) .. " / unit")
-            card.line2:SetText("Deposit " .. Money(r.deposit) .. " per stack")
-            card.line3:SetText(targetLabel)
+            card.profit:SetText(color(MUTED,"Set a listing price"))
+            card.line1:SetText("Break-even "..Money(math.ceil(r.breakEvenUnit)).." / unit")
+            card.line2:SetText("")
         else
-            card.profit:SetText(color(MUTED, "Cost unknown"))
-            card.line1:SetText("Visit the vendor, or set a cost override.")
-            card.line2:SetText("Deposit " .. Money(a.deposit[venue]) .. " per stack")
-            card.line3:SetText(targetLabel)
+            card.profit:SetText(color(MUTED,"Cost unknown"))
+            card.line1:SetText(targetLabel)
+            card.line2:SetText("Visit a vendor or enter a cost.")
         end
     end
     self.cards.neutral.frame:SetShown(a.showNeutral)
