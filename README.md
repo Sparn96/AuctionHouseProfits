@@ -54,7 +54,9 @@ Open **Profits → Markets**. The list defaults to profitable flips ranked by th
 
 A and B require all three conditions. Grades describe the house-wide market at prevailing prices. Your price, competition and stack size affect whether your listing sells. For items with hourly history, the detail also reports days with sales and median units per covered day across the last seven complete UTC dates. At least three dates with 18 measured hours each are required. A batch larger than the destination’s observed 24-hour volume gets a warning.
 
-On Auctionator’s **Auction** tooltip line, the blue entry compares its displayed unit price with your faction’s typical price. The yellow entry compares it with Blackwater’s typical price. Each letter is that house’s movement grade. A minus sign means the price is below typical. A dash means the baseline is unavailable, and a question mark means activity is unrated. Stack tooltips use the same per-unit comparison. House baselines are for the base item ID.
+On Auctionator’s **Auction** tooltip line, the coin amount is Auctionator’s own price. Blue shows the latest faction unit ask relative to that house’s typical price. Yellow shows the same comparison for Blackwater. A minus sign means below typical. Each letter is the house’s movement grade. A dash means there is no fresh ask or baseline, and a question mark means activity is unrated. Baselines use the base item ID.
+
+Profits records completed Auctionator full scans (browse and replicate) for the identified house where the scan began. The newest house-specific full scan, individual search, or public quote supplies the ask. A full scan contributes asking prices and listed quantities. Movement grades still require measured market activity. Older Auctionator daily prices remain pooled.
 
 ### Refresh the public market data
 

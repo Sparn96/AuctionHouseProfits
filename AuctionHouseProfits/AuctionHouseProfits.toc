@@ -2,7 +2,7 @@
 ## Title: Auction House Profits
 ## Notes: Vendor-to-auction profit calculator with a Profits tab in the auction house, and a vendor sniper that buys auctions below vendor price one press at a time.
 ## Author: tk.gg
-## Version: 0.5.1-fork.4
+## Version: 0.5.1-fork.5
 ## X-Curse-Project-ID: 1801565
 ## SavedVariables: AuctionHouseProfitsDB, AuctionHouseProfitsData, AuctionHouseProfitsTimingItems
 ## SavedVariablesPerCharacter: AuctionHouseProfitsPlanner
@@ -29,6 +29,7 @@ Post.lua
 Market.lua
 MarketPanel.lua
 AuctionatorTooltip.lua
+AuctionatorScan.lua
 Snipe.lua
 Earnings.lua
 AuctionTab.lua

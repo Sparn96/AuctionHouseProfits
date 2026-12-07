@@ -51,6 +51,15 @@ local function validOffer(v)
 end
 
 local function sanitizeMarket(db, now)
+    local full = db.auctionatorScan
+    if type(full) == "table" and M.Number(full.time) and type(full.items) == "table" then
+        for id, entry in pairs(full.items) do
+            if not isID(id) or type(entry) ~= "table" or not M.Number(entry[1]) or entry[1] <= 0
+                or not M.Number(entry[2]) or entry[2] <= 0 then full.items[id] = nil end
+        end
+    else
+        db.auctionatorScan = nil
+    end
     if type(db.scans) ~= "table" then db.scans = {} end
     if type(db.history) ~= "table" then db.history = {} end
     for id, scan in pairs(db.scans) do

@@ -1509,7 +1509,7 @@ test("private Auctionator snapshot remains readable with the source addon disabl
     Auctionator, AUCTIONATOR_VENDOR_PRICE_CACHE, AUCTIONATOR_SHOPPING_LISTS, date=old,cache,lists,oldDate
 end)
 
-test("Auctionator item tooltip appends per-house percentages and grades to its own price", function()
+test("Auctionator item tooltip appends per-house percentages and grades without mixing full scans", function()
     local old, feed = Auctionator, AuctionHouseProfitsMarkets
     local enabled, unit, bound = true, 845, false
     local tip = {lines=0, GetName=function() return "CompareTip" end, NumLines=function(self) return self.lines end}
@@ -1533,19 +1533,55 @@ test("Auctionator item tooltip appends per-house percentages and grades to its o
     local faction={stamp=now,items={[11137]={"Vision Dust",5000,100,1000,40,60,24,[15]=50,[16]=20}}}
     local neutral={stamp=now,items={[11137]={"Vision Dust",900,100,650,40,1,24,[15]=50,[16]=1}}}
     AuctionHouseProfitsMarkets={market=ns.Prices:MarketKey("faction"),houses={faction=faction,neutral=neutral}}
+    local listeners = {}
+    local function busEvents(kind)
+        return {ScanStart=kind.."Start", ScanFailed=kind.."Fail", ScanComplete=kind.."Done"}
+    end
+    Auctionator.FullScan, Auctionator.IncrementalScan = {Events=busEvents("rep")},{Events=busEvents("browse")}
+    Auctionator.EventBus={Register=function(_, who, events)
+        for _, event in ipairs(events) do assert(not listeners[event]); listeners[event]=who end
+    end}
+    local function event(key,rows) listeners[key]:ReceiveEvent(key,rows) end
+    local P,D=ns.Prices,ns.Data
+    local oldOpen,oldVenue=P.ahOpen,P.venue
+    local fb,nb=D:Market("faction",true),D:Market("neutral",true)
+    local oldF,oldN=fb.auctionatorScan,nb.auctionatorScan
+    fb.auctionatorScan,nb.auctionatorScan=nil,nil
     W.event("ADDON_LOADED","Auctionator")
     W.event("ADDON_LOADED","Auctionator")
     local function hover(count, id)
         auction.ShowTipWithPricingDBKey(tip,{tostring(id or 11137)},"item:"..(id or 11137),count)
         return _G["CompareTipTextRight"..(tip.lines-1)]:GetText()
     end
-    local suffix=" (|cff69b5ff-16% A|r, |cffffd24d+30% C|r)"
+    local suffix=" (|cff69b5ff+400% A|r, |cffffd24d+38% C|r)"
     assert(hover()=="coins845"..suffix)
     assert(CompareTipTextRight1:GetText()=="coins1" and CompareTipTextRight3:GetText()=="coins90")
     assert(hover(20)=="coins16900"..suffix)
     assert(hover(1,991299)=="coins845 (|cff69b5ff— ?|r, |cffffd24d— ?|r)")
+    P.ahOpen,P.venue=true,"faction"
+    event("browseStart")
+    P.venue="neutral" -- completion arrived after changing auction houses
+    unit=700
+    event("browseDone",{{itemKey={itemID=11137},minPrice=712,totalQuantity=25},
+                        {itemKey={itemID=11137},minPrice=700,totalQuantity=5}})
+    assert(hover()=="coins700 (|cff69b5ff-30% A|r, |cffffd24d+38% C|r)")
+    assert(fb.auctionatorScan.items[11137][2]==30 and not nb.auctionatorScan)
+    event("repStart")
+    event("repFail")
+    event("repDone",{{replicateInfo={[3]=2,[10]=500,[17]=11137}}})
+    assert(not nb.auctionatorScan)
+    event("repStart")
+    unit=325
+    event("repDone",{{replicateInfo={[3]=2,[10]=650,[17]=11137}},
+                     {replicateInfo={[3]=2,[10]=0,[17]=11137}}})
+    assert(hover()=="coins325 (|cff69b5ff-30% A|r, |cffffd24d-50% C|r)")
+    fb.auctionatorScan.time,nb.auctionatorScan.time=now-60,now-60
+    assert(hover()=="coins325"..suffix) -- newer public prices win in each house
     neutral.stamp=now-7201
-    assert(hover()=="coins845 (|cff69b5ff-16% A|r, |cffffd24d+30% ?|r)")
+    nb.auctionatorScan.time=now-7202
+    assert(hover()=="coins325 (|cff69b5ff+400% A|r, |cffffd24d— ?|r)")
+    P.ahOpen,P.venue=oldOpen,oldVenue
+    fb.auctionatorScan,nb.auctionatorScan=oldF,oldN
     unit=nil; assert(hover()=="Unknown")
     unit=845; enabled=false; assert(hover()=="coins1")
     enabled=true; bound=true; assert(hover()=="coins1")

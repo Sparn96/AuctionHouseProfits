@@ -6,11 +6,11 @@ local function readable(value)
     return not (issecretvalue and issecretvalue(value))
 end
 
-local function comparison(ctx, id, house, unitPrice)
+local function comparison(ctx, id, house)
     local q = K.Quote(ctx, id, house)
     local delta = "—"
-    if q.typical and q.typical > 0 then
-        local percent = 100 * (unitPrice / q.typical - 1)
+    if q.fresh and q.ratio then
+        local percent = 100 * (q.ratio - 1)
         local rounded = math.floor(math.abs(percent) + .5)
         delta = (rounded == 0 and "" or percent < 0 and "-" or "+") .. rounded .. "%"
     end
@@ -38,23 +38,18 @@ function ns.AttachAuctionatorTooltip(scope)
         if not right or not readable(label) or label ~= Auctionator.Locales.Apply("AUCTION")..countText then return end
         local money = right:GetText()
         if readable(money) and type(money) == "string" then
-            pending[tip] = {right = right, money = money, amount = amount, stack = countText ~= ""}
+            pending[tip] = {right = right, money = money}
         end
     end)
-    scope:PostHook(api, "ShowTipWithPricingDBKey", function(tip, _, link, count)
+    scope:PostHook(api, "ShowTipWithPricingDBKey", function(tip, _, link)
         local row = pending[tip]
         pending[tip] = nil
         if not row or not readable(link) or not link then return end
         local id = C_Item.GetItemInfoInstant(link)
         if not readable(id) or not ns.Model.Number(id) then return end
-        local price = row.amount
-        if row.stack then
-            if not readable(count) or not ns.Model.Number(count) or count <= 0 then return end
-            price = price / count
-        end
         local ctx = K:Context(time())
-        local faction = comparison(ctx, id, "faction", price)
-        local neutral = comparison(ctx, id, "neutral", price)
+        local faction = comparison(ctx, id, "faction")
+        local neutral = comparison(ctx, id, "neutral")
         row.right:SetText(row.money.." (|cff69b5ff"..faction.."|r, |cffffd24d"..neutral.."|r)")
     end)
     attached = api

@@ -1,7 +1,7 @@
 local ADDON, ns = ...
 local M, D, P, R, U, T = ns.Model, ns.Data, ns.Prices, ns.Merchant, ns.UI, ns.AuctionTab
 local S, B, N, SP, MB = ns.Post, ns.AuctionsBar, ns.Snipe, ns.SnipePanel, ns.MerchantBuy
-local VERSION = "0.5.1-fork.4"
+local VERSION = "0.5.1-fork.5"
 
 -- WoW Forever only (interface 16001). Other clients have different AH rules.
 local interface = select(4, GetBuildInfo())
@@ -103,10 +103,19 @@ local function attachAH()
     SP:Attach(app, core)
 end
 
+local function attachAuctionator()
+    ns.AttachAuctionatorTooltip(core)
+    ns.AttachAuctionatorScans(function()
+        publish()
+        local panel = ns.MarketPanel
+        if panel.frame and panel.frame:IsShown() then panel:Refresh() end
+    end)
+end
+
 app:OnReady(function()
     D:Load(time())
     R:ImportVendorCache()
-    ns.AttachAuctionatorTooltip(core)
+    attachAuctionator()
     P:Attach(core)
     P.after = function(delay, key, fn) core:After(delay, key, fn) end
     P:OnChange(function(id)
@@ -173,7 +182,7 @@ app:OnReady(function()
         if not ok then app.log:Info("Purchase tracking unavailable") end
     end
     required(core:Event("ADDON_LOADED", function(name)
-        if name == "Auctionator" then ns.AttachAuctionatorTooltip(core) end
+        if name == "Auctionator" then attachAuctionator() end
         if name == "Blizzard_AuctionHouseUI" then attachAH() end
     end))
     -- Shift-clicking an item while our search box has focus selects it.

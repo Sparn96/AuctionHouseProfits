@@ -85,7 +85,13 @@ function K.Quote(c, id, h)
         q.publicFresh = q.flowFresh
         if c.now - market.stamp > 7 * 86400 then q.typical, q.buyHour, q.sellHour = nil, nil, nil end
     end
-    if scan and (not market or scan.time >= market.stamp) then
+    local full = book and book.auctionatorScan
+    if full and (not q.stamp or full.time >= q.stamp) then
+        local entry = full.items[id]
+        q.ask, q.stock = entry and entry[1], entry and entry[2]
+        q.stamp, q.source = full.time, "Auctionator full scan"
+    end
+    if scan and (not q.stamp or scan.time >= q.stamp) then
         q.ask, q.stock, q.stamp, q.source = nil, scan.qty, scan.time, "local scan"
         q.levels = scan.levels
         if (scan.qty or 0) > 0 then
@@ -101,7 +107,7 @@ function K.Quote(c, id, h)
         q.typical, q.samples, q.dailyBasis = q.longMarket, q.longDays, true
     end
     q.fresh = q.stamp and c.now >= q.stamp and c.now - q.stamp <= 7200
-    if not q.flowFresh and scan and q.fresh and book.history[id] then
+    if not q.flowFresh and scan and c.now >= scan.time and c.now - scan.time <= 7200 and book.history[id] then
         local activity = M.Activity(book.history[id], c.now, 1)
         if activity.confident and activity.span > 0 then
             q.volume, q.hours = activity.bought, math.floor(activity.span / 3600)
