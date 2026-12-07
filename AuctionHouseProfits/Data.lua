@@ -6,10 +6,10 @@ local M = ns.Model
 local D = { readOnly = false, revision = 0 }
 ns.Data = D
 
-local SCHEMA = 2
+local SCHEMA = 3
 local SALE_DAYS = 30
 local HISTORY_DAYS, HISTORY_MAX, HISTORY_MERGE = 14, 200, 5
-local TABLES = { "items", "scans", "manual", "plans", "calibration", "purchases", "sales", "history", "standings", "watch", "ledger" }
+local TABLES = { "items", "scans", "manual", "plans", "calibration", "purchases", "sales", "history", "standings", "watch", "ledger", "markets" }
 local WATCH_DAYS = 14
 
 local function isID(k) return type(k) == "number" and k > 0 and k == math.floor(k) end
@@ -50,26 +50,9 @@ local function validOffer(v)
     return type(v) == "table" and M.Number(v.price) and M.Number(v.qty) and v.qty > 0
 end
 
--- Drop malformed records instead of erroring later in the UI.
-local function sanitize(db, now)
-    for _, key in ipairs(TABLES) do
-        if type(db[key]) ~= "table" then db[key] = {} end
-    end
-    for id, item in pairs(db.items) do
-        if not isID(id) or type(item) ~= "table" then
-            db.items[id] = nil
-        else
-            if item.vendor ~= nil and not validOffer(item.vendor) then item.vendor = nil end
-            if type(item.vendors) ~= "table" then item.vendors = nil end
-            for key, v in pairs(item.vendors or {}) do
-                if type(key) ~= "string" or not validOffer(v) then item.vendors[key] = nil end
-            end
-            -- Before 0.3.2 only the last merchant was kept.
-            if item.vendor and not (item.vendors and next(item.vendors)) then
-                item.vendors = { [item.vendor.npc or UNKNOWN_VENDOR] = item.vendor }
-            end
-        end
-    end
+local function sanitizeMarket(db, now)
+    if type(db.scans) ~= "table" then db.scans = {} end
+    if type(db.history) ~= "table" then db.history = {} end
     for id, scan in pairs(db.scans) do
         if not isID(id) or type(scan) ~= "table" or not M.Number(scan.price) or not M.Number(scan.time) then
             db.scans[id] = nil
@@ -90,6 +73,37 @@ local function sanitize(db, now)
                 end
             end
             db.history[id] = #kept > 0 and kept or nil
+        end
+    end
+end
+
+-- Drop malformed records instead of erroring later in the UI.
+local function sanitize(db, now)
+    for _, key in ipairs(TABLES) do
+        if type(db[key]) ~= "table" then db[key] = {} end
+    end
+    for id, item in pairs(db.items) do
+        if not isID(id) or type(item) ~= "table" then
+            db.items[id] = nil
+        else
+            if item.vendor ~= nil and not validOffer(item.vendor) then item.vendor = nil end
+            if type(item.vendors) ~= "table" then item.vendors = nil end
+            for key, v in pairs(item.vendors or {}) do
+                if type(key) ~= "string" or not validOffer(v) then item.vendors[key] = nil end
+            end
+            -- Before 0.3.2 only the last merchant was kept.
+            if item.vendor and not (item.vendors and next(item.vendors)) then
+                item.vendors = { [item.vendor.npc or UNKNOWN_VENDOR] = item.vendor }
+            end
+        end
+    end
+    -- Until v3 scans carried no house. Preserve them without assigning a market.
+    sanitizeMarket(db, now)
+    for key, market in pairs(db.markets) do
+        if type(key) == "string" and type(market) == "table" then
+            sanitizeMarket(market, now)
+        else
+            db.markets[key] = nil
         end
     end
     for npc, s in pairs(db.standings) do
@@ -206,13 +220,29 @@ function D:Vendors(id)
     return item.vendor and { [item.vendor.npc or UNKNOWN_VENDOR] = item.vendor } or {}
 end
 
+-- A market is shared by ruleset and house. Untagged pre-v3 data stays in
+-- the original top-level tables, outside these order books.
+function D:Market(venue, create)
+    if not self.db then return end
+    local key = ns.Prices:MarketKey(venue)
+    if not key then return end
+    local market = self.db.markets[key]
+    if not market and create and not self.readOnly then
+        market = { scans = {}, history = {} }
+        self.db.markets[key] = market
+    end
+    return market
+end
+
 -- One point per search for the price/volume history, with the order book
 -- it saw (depth text from M.EncodeDepth) so demand can be told from supply.
 -- The several result events one search fires merge into a single point.
 function D:AddHistory(id, price, quantity, now, depth)
     if self.readOnly or not isID(id) or not M.Number(quantity) or not M.Number(now) then return end
-    local list = self.db.history[id]
-    if not list then list = {}; self.db.history[id] = list end
+    local market = self:Market(nil, true)
+    if not market then return end
+    local list = market.history[id]
+    if not list then list = {}; market.history[id] = list end
     local last = list[#list]
     local point = { t = now, p = M.Number(price) and price or nil, q = quantity, d = type(depth) == "string" and depth or nil }
     if last and now - last.t <= HISTORY_MERGE and now >= last.t then
@@ -224,22 +254,30 @@ function D:AddHistory(id, price, quantity, now, depth)
     while #list > HISTORY_MAX or (list[1] and list[1].t < cutoff) do table.remove(list, 1) end
 end
 
-function D:History(id) return self.db and self.db.history[id] or {} end
+function D:History(id)
+    local market = self:Market()
+    return market and market.history[id] or {}
+end
 
 -- levels: market depth from M.Levels (optional); truncated: dearer levels
 -- were left out.
 function D:RecordScan(id, price, quantity, now, levels, truncated)
     if self.readOnly or not isID(id) then return end
-    self.db.scans[id] = { price = price, qty = quantity, time = now, levels = levels }
+    local market = self:Market(nil, true)
+    if not market then return end
+    market.scans[id] = { price = price, qty = quantity, time = now, levels = levels }
     self:AddHistory(id, price, quantity, now, levels and M.EncodeDepth(levels, truncated) or nil)
     self:Touch()
 end
 
-function D:Scan(id) return self.db and self.db.scans[id] end
+function D:Scan(id, venue)
+    local market = self:Market(venue)
+    return market and market.scans[id]
+end
 
 -- A search found nothing listed: keep the last price for reference, drop the sellers.
 function D:ClearListings(id, now)
-    local scan = self.db and self.db.scans[id]
+    local scan = self:Scan(id)
     if self.readOnly or not scan then return end
     scan.levels, scan.qty, scan.time = {}, 0, now
     self:AddHistory(id, nil, 0, now, "") -- an empty book

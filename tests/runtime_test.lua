@@ -129,6 +129,7 @@ local popups = {}
 function StaticPopup_Show(name) popups[#popups + 1] = "show:" .. name end
 function StaticPopup_Hide(name) popups[#popups + 1] = "hide:" .. name end
 ItemLocation = { CreateFromBagAndSlot = function(_, bag, slot) return { bag = bag, slot = slot } end }
+function UnitFactionGroup() return "Horde" end
 C_Map = { GetBestMapForUnit = function() return 1454 end } -- Orgrimmar: faction AH
 
 local searches, posts, owned = {}, {}, {}
@@ -194,7 +195,7 @@ test("addon becomes ready and migrates v1 data", function()
     settle()
     assert(ns.App:IsReady())
     local db = AuctionHouseProfitsData
-    assert(db.version == 2 and type(db.purchases) == "table" and type(db.sales) == "table")
+    assert(db.version == 3 and type(db.purchases) == "table" and type(db.sales) == "table")
     assert(db.plans[3371].price == 20 and next(db.manual) == nil, "manual price moved to your price")
     assert(#W.errors == 0, W.errors[1])
 end)
@@ -1319,6 +1320,84 @@ test("options panel opens", function()
     assert(ok, err and err.message)
     settle()
     ns.Options:Close()
+end)
+
+test("the open auction house owns its badge, deposit, order book and history", function()
+    local D, P, U = ns.Data, ns.Prices, ns.UI
+    local oldMap, oldGuid = C_Map.GetBestMapForUnit, UnitGUID
+    local map, npc = 1453, 8723
+    C_Map.GetBestMapForUnit = function() return map end
+    UnitGUID = function(unit)
+        if unit == "npc" then return "Creature-0-1-2-3-" .. npc .. "-ABC" end
+    end
+    local id, now = 2838, time()
+    W.event("AUCTION_HOUSE_SHOW"); ah:Show(); settle()
+    AuctionHouseProfitsAHTab:GetScript("OnClick")(AuctionHouseProfitsAHTab); settle()
+    U:Select(id)
+    D:RecordScan(id, 150, 4, now, {{ price = 150, qty = 4, mine = 0 }})
+    U:RefreshDetail()
+    assert(P.venue == "faction" and U.cards.faction.head:GetText():find("you're here"))
+    W.event("AUCTION_HOUSE_CLOSED")
+    map, npc = 44, 258878 -- Quickcoin at Redridge camp, outside original neutral maps
+    W.event("AUCTION_HOUSE_SHOW"); settle()
+    assert(P.venue == "neutral" and D:Scan(id) == nil and #D:History(id) == 0)
+    D.db.scans[id] = {price = 9000, time = now, qty = 15}
+    assert(D:Scan(id) == nil and not P:Resolve(id, nil, "auto", 7200, now))
+    D:RecordScan(id, 100, 8, now, {{ price = 100, qty = 8, mine = 0 }})
+    local a = ns.Analysis.Item(ns.App, id, now)
+    assert(a.venue == "neutral" and a.gameDepositVenue == "neutral" and a.deposit.neutral == 1234)
+    assert(a.venuePrices.faction == 149 and a.venuePrices.neutral == 99)
+    assert(D:Scan(id,"faction").qty == 4 and D:History(id)[1].q == 8)
+    U:RefreshDetail()
+    assert(U.cards.neutral.head:GetText():find("you're here") and not U.cards.faction.head:GetText():find("you're here"))
+    D:ClearListings(id, now + 1)
+    assert(D:Scan(id,"faction").qty == 4 and not P:Resolve(id, nil, "auto", 7200, now))
+    map, npc = 99999, 12345
+    W.event("AUCTION_HOUSE_CLOSED"); W.event("AUCTION_HOUSE_SHOW"); settle()
+    U:RefreshDetail()
+    assert(not P.venue and not U.cards.faction.head:GetText():find("you're here") and not U.cards.neutral.head:GetText():find("you're here"))
+    assert(U.sub:GetText():find("/ahp house"))
+    D:RecordScan(id, 99, 3, now)
+    assert(not D:Scan(id) and D.db.scans[id].price == 9000)
+    P:SetVenue("neutral"); assert(D:Scan(id).qty == 0)
+    C_Map.GetBestMapForUnit, UnitGUID = oldMap, oldGuid
+    W.event("AUCTION_HOUSE_CLOSED")
+    W.event("COMMODITY_SEARCH_RESULTS_UPDATED", 14047)
+end)
+
+test("selected Auctionator history pages daily asks and distinguishes optional house hints", function()
+    local U, P = ns.UI, ns.Prices
+    local oldDb, oldConstants = Auctionator.Database, Auctionator.Constants
+    local asked
+    Auctionator.Database = { GetPriceHistory = function(_, key)
+        asked = key
+        if key ~= "2838" then return {} end
+        local entries = {}
+        for day = 1, 7 do entries[day] = { rawDay = tostring(day), date = "day " .. day,
+            minSeen = 10, maxSeen = 20, available = day == 7 and 45 or nil } end
+        return entries
+    end }
+    Auctionator.Constants = { SCAN_DAY_0 = 1 }
+    AuctionHouseProfitsReference = { market = P:MarketKey("faction"), epoch = 1,
+        items = { [2838] = { [7] = { [10] = 2, [20] = 1 } } } }
+    if not U:IsShown() then U:ToggleWindow() end
+    U:Select(2838); settle()
+    local d = U.daily
+    assert(asked == "2838" and d.frame:IsShown() and d.rows[1][4]:GetText() == "45")
+    assert(d.rows[1][2]:GetText():find("B?",1,true) and d.rows[1][3]:GetText():find("A?",1,true))
+    d.older:GetScript("OnClick")(); assert(d.page:GetText() == "2 / 2" and not d.older:IsShown())
+    U:Select(7912); assert(asked == "7912" and d.message:GetText():find("No Auctionator") and d.rows[1][2]:GetText() == "")
+    U:Select(2838); assert(d.page:GetText() == "1 / 2")
+    AuctionHouseProfitsReference.visitHints = { [2838] = { [7] = { [10] = 1, [20] = 3 } } }
+    U:RefreshDetail()
+    assert(d.rows[1][2]:GetText():find("A?",1,true) and d.rows[1][3]:GetText():find("A/B?",1,true))
+    AuctionHouseProfitsReference.epoch = 2; U:RefreshDetail()
+    assert(not d.rows[1][2]:GetText():find("B?",1,true))
+    d.localTab:GetScript("OnClick")(); assert(U.chart.area:IsShown() and not d.frame:IsShown())
+    Auctionator.Database = nil
+    d.tab:GetScript("OnClick")(); assert(d.message:GetText():find("unavailable"))
+    Auctionator.Database, Auctionator.Constants = oldDb, oldConstants
+    AuctionHouseProfitsReference = nil
 end)
 
 test("no errors were reported", function()

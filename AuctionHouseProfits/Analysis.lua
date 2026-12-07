@@ -154,19 +154,25 @@ function A.Item(app, id, now)
         faction = M.FormulaDeposit(rules, info.sellPrice, out.stackSize, out.duration, "faction"),
         neutral = M.FormulaDeposit(rules, info.sellPrice, out.stackSize, out.duration, "neutral"),
     }
-    if app:Get("useGameDeposit") then
+    out.venue = P:ViewVenue()
+    if P.venue and app:Get("useGameDeposit") then
         local g = gameDeposit(id, out.duration, out.stackSize)
         if g then
-            -- The game prices the AH you're standing at; match it to the closer formula.
-            local venue = math.abs(g - deposit.neutral) < math.abs(g - deposit.faction) and "neutral" or "faction"
-            deposit[venue] = g
-            out.gameDepositVenue = venue
+            deposit[P.venue] = g
+            out.gameDepositVenue = P.venue
         end
     end
     out.deposit = deposit
-    out.venue = out.gameDepositVenue or P.venue or "faction"
-    -- The neutral AH is opt-in, unless that's where you're standing.
-    out.showNeutral = app:Get("showNeutral") or (P.ahOpen and out.venue == "neutral")
+    out.showNeutral = app:Get("showNeutral") or out.venue == "neutral" or (P.ahOpen and not out.venue)
+    out.venuePrices = {}
+    for _, venue in ipairs(M.VENUES) do
+        local book = D:Scan(id, venue)
+        if out.priceKind == "yours" or (venue == out.venue and out.price) then
+            out.venuePrices[venue] = out.price
+        elseif book and book.qty ~= 0 then
+            out.venuePrices[venue] = M.Undercut(book.levels, copper) or book.price
+        end
+    end
     out.odds = M.Odds(app:Get("sellChance"), app:Get("maxListings"))
 
     if not out.unitCost then -- nothing to compare against yet
@@ -183,16 +189,13 @@ function A.Item(app, id, now)
     local price = out.price
     out.positions = M.Positions(out.levels, out.plan, 13, copper)
     out.marketRows = M.MarketRows(out.levels, out.plan, price, out.listQty, 13, copper)
-    if price then
-        out.faction = M.Evaluate(out.plan, "faction", price, true)
-        out.neutral = M.Evaluate(out.plan, "neutral", price, true)
-    else
-        out.faction = M.Evaluate(out.plan, "faction", 0, true)
-        out.neutral = M.Evaluate(out.plan, "neutral", 0, true)
+    for _, venue in ipairs(M.VENUES) do
+        out[venue] = M.Evaluate(out.plan, venue, out.venuePrices[venue] or 0, true)
     end
     out.ladder = M.Ladder(out.plan, price)
     out.best = A.BestVenue(out)
-    out.perDay = out.best and M.ProfitPerDay(out.best.profitUnit, out.activity, out.listQty) or nil
+    local current = out.venue and out.venuePrices[out.venue] and out[out.venue]
+    out.perDay = current and M.ProfitPerDay(current.profitUnit, out.activity, out.listQty) or nil
 
     -- Same item bought at each standing (only when the cost came from a vendor).
     if out.baseUnit and not out.costOverride then
@@ -213,9 +216,10 @@ end
 -- The venue whose numbers count: the better of the two when the neutral AH
 -- is shown, else the faction AH.
 function A.BestVenue(a)
-    if not a.faction or not a.price then return nil end
-    if a.showNeutral and a.neutral.profitUnit > a.faction.profitUnit then return a.neutral end
-    return a.faction
+    local faction = a.venuePrices.faction and a.faction
+    local neutral = a.showNeutral and a.venuePrices.neutral and a.neutral
+    if neutral and (not faction or neutral.profitUnit > faction.profitUnit) then return neutral end
+    return faction
 end
 
 -- What a unit you're about to list cost you: what you paid, if we saw you
@@ -232,6 +236,7 @@ function A.Quote(app, id, qty, price, now)
     local a = A.Item(app, id, now)
     local unitCost, basis = A.CostBasis(app, id, now)
     local venue = a.venue
+    if not venue then return { basis = basis }, a end
     local dep = gameDeposit(id, a.duration, qty)
         or M.FormulaDeposit(a.rules, a.info.sellPrice, qty, a.duration, venue)
     local q = M.Quote(qty, price, unitCost, M.CutRate(a.rules, venue), dep)
@@ -316,7 +321,8 @@ function A.List(app, filter, query, merchantName, now, sort)
             end
         end
         if filter == "all" then
-            for id in pairs(db.scans) do candidates[id] = true end
+            local market = D:Market()
+            for id in pairs(market and market.scans or {}) do candidates[id] = true end
             for id in pairs(db.manual) do candidates[id] = true end
         end
     end

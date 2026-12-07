@@ -147,7 +147,7 @@ function S:OnOwnedAuctions(app, now)
     if not readable(n) then return end
     local sold = Enum and Enum.AuctionStatus and Enum.AuctionStatus.Sold or 1
     local owned, rules = {}, ns.Rules(app)
-    local cutRate = M.CutRate(rules, P.venue or "faction")
+    local cutRate = P.venue and M.CutRate(rules, P.venue)
     for i = 1, n do
         local a = C_AuctionHouse.GetOwnedAuctionInfo(i)
         local key = type(a) == "table" and a.itemKey
@@ -160,7 +160,7 @@ function S:OnOwnedAuctions(app, now)
             -- (in game: "Sold: Fine Thread x3  2s 94c" beside "x7  98c").
             if a.status == sold then
                 o.sold, o.soldGross = o.sold + a.quantity, o.soldGross + (amount or 0)
-                if amount and M.Number(a.auctionID) then
+                if cutRate and amount and M.Number(a.auctionID) then
                     local sale = { id = id, qty = a.quantity, gross = amount, time = now,
                         unitCost = (A.CostBasis(app, id, now)), cutRate = cutRate }
                     if D:RecordSale(a.auctionID, sale) then D:RecordEarning("sale", sale, now) end

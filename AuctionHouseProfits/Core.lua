@@ -1,7 +1,7 @@
 local ADDON, ns = ...
 local M, D, P, R, U, T = ns.Model, ns.Data, ns.Prices, ns.Merchant, ns.UI, ns.AuctionTab
 local S, B, N, SP, MB = ns.Post, ns.AuctionsBar, ns.Snipe, ns.SnipePanel, ns.MerchantBuy
-local VERSION = "0.5.1"
+local VERSION = "0.5.1-fork.1"
 
 -- WoW Forever only (interface 16001). Other clients have different AH rules.
 local interface = select(4, GetBuildInfo())
@@ -182,6 +182,17 @@ local function slash(args)
     elseif cmd == "options" or cmd == "config" then
         local ok, err = ns.Options:Toggle()
         if not ok then say(err.message) end
+    elseif cmd == "house" then
+        local house = args:lower():match("^%s*house%s+(%S+)%s*$")
+        if not P.ahOpen then
+            say("Open the auction house first.")
+        elseif house == "faction" or house == "neutral" or house == "auto" then
+            if house == "auto" then house = P:DetectVenue() end
+            P:SetVenue(house)
+            say("Current auction house: " .. (house or "unidentified"))
+        else
+            say("For this visit, use /ahp house faction, /ahp house neutral, or /ahp house auto.")
+        end
     elseif cmd == "help" then
         say("/ahp opens the calculator, /ahp snipe shows or hides the vendor sniper, /ahp made shows what the addon has made you, /ahp options opens settings. At the auction house, use the Profits tab.")
     else

@@ -31,6 +31,24 @@ newly added add-on.
 
 The mock tests prove wiring and math, not rendering, taint or exact layout. Check those in game.
 
+## Auctionator history and auction houses
+
+Select an item in **Profits → Auctionator daily** to see the low and high of the cheapest listings Auctionator observed each day and the largest quantity listed. Use **Older** for previous days. **Local scans** shows the price and volume history for the current house.
+
+This fork keeps new Profits scans by region, ruleset and auction house. It recognizes Blackwater auctioneers, including Quickcoin, and the known auction house maps. If the house is unidentified, use `/ahp house neutral` or `/ahp house faction` while the auction house is open. The choice lasts for that visit. Each profit card uses that house's saved listings, or your explicit asking price when set. Old Profits scans and Auctionator daily records have no house tag.
+
+### Optional historical house hints for US Normal Alliance
+
+With Python 3.10+, run the following to build the companion addon. Set the output to your client’s AddOns directory and use the timezone of the computer that recorded your Auctionator scans.
+
+```sh
+python3 tools/stone_history.py "/path/to/_forever_/Interface/AddOns" --timezone America/Los_Angeles
+```
+
+The tool reads 30 days of public hourly asking prices for blacksmithing stones. It can also take item IDs after the output path, before the timezone option. Re-run it to refresh the reference and reload the game UI. A newly added companion may require a client restart to appear in the AddOns list.
+
+**A?** or **B?** beside a daily low or high means only Alliance or only Blackwater had that exact asking price in the available hourly snapshots on that Auctionator day. Both markets must have listings in at least four common hourly windows. A locally matched visit can supply a more specific hint for the same item, day and price. Use `--visits FILE` for a JSON array of `time` (Unix seconds), `item` (ID), `price` (unit copper) and `house` (Alliance or Blackwater). These hints survive subsequent public-data refreshes. A/B? indicates evidence for both. Prices can change between snapshots, extrema may come from different scans, and a blank means unresolved. These hints are for reading the history and never set a posting price or contribute to estimated sales. [Public hourly market data](https://auctionhouse.tk.gg/data/)
+
 ## Release
 
 Releases are automatic from an annotated tag on `main`:

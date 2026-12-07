@@ -13,7 +13,7 @@ end
 -- changed third-party API must never break this addon.
 P.SOURCES = {
     auctionator = {
-        label = "Auctionator",
+        label = "Auctionator (pooled)",
         available = function()
             return type(Auctionator) == "table" and type(Auctionator.API) == "table" and type(Auctionator.API.v1) == "table"
                 and type(Auctionator.API.v1.GetAuctionPriceByItemID) == "function"
@@ -61,13 +61,33 @@ function P:Available()
     return out
 end
 
+-- Auctionator stores the day's range of observed minimum unit buyouts.
+-- Forever's character-faction database does not identify the auction house.
+function P:DailyHistory(id)
+    local db = Auctionator and Auctionator.Database
+    if not db or type(db.GetPriceHistory) ~= "function" then
+        return {}, "Auctionator price history unavailable."
+    end
+    local ok, entries = pcall(db.GetPriceHistory, db, tostring(id))
+    if not ok or type(entries) ~= "table" then return {}, "Auctionator history is not ready." end
+    local rows = {}
+    for _, e in ipairs(entries) do
+        if type(e) == "table" and tonumber(e.rawDay) and type(e.date) == "string"
+            and price(e.minSeen) and price(e.maxSeen) then
+            rows[#rows + 1] = e
+        end
+    end
+    table.sort(rows, function(a, b) return tonumber(a.rawDay) > tonumber(b.rawDay) end)
+    return rows, #rows == 0 and "No Auctionator scans for this item." or nil
+end
+
 -- Every known price for an item, for display: { {source, label, price, age} }
 function P:All(id, link, now)
     local list = {}
     local manual = D:Manual(id)
     if manual then list[#list + 1] = { source = "manual", label = "Manual", price = manual } end -- v1 data only
     local scan = D:Scan(id)
-    if scan then list[#list + 1] = { source = "scan", label = "My scan", price = scan.price, age = now - scan.time, qty = scan.qty } end
+    if scan and scan.qty ~= 0 then list[#list + 1] = { source = "scan", label = "My scan", price = scan.price, age = now - scan.time, qty = scan.qty } end
     for _, key in ipairs(self.ORDER) do
         local src = self.SOURCES[key]
         if src.available() then
@@ -84,6 +104,7 @@ function P:Resolve(id, link, mode, freshSeconds, now)
     local by = {}
     for _, e in ipairs(all) do by[e.source] = e end
     if mode ~= "auto" then return by[mode] end
+    if self.ahOpen then return by.manual or by.scan end
     if by.manual then return by.manual end
     if by.scan and by.scan.age <= freshSeconds then return by.scan end
     for _, key in ipairs(self.ORDER) do if by[key] then return by[key] end end
@@ -175,6 +196,7 @@ local function record(id, results, total, capped)
 end
 
 function P:OnCommodityResults(itemID)
+    if not self.ahOpen then return end
     if not readable(itemID) or not M.Number(itemID) then return end
     local n = C_AuctionHouse.GetNumCommoditySearchResults(itemID) or 0
     if not readable(n) then return end
@@ -209,6 +231,7 @@ function P:OnCommodityResults(itemID)
 end
 
 function P:OnItemResults(itemKey)
+    if not self.ahOpen then return end
     if type(itemKey) ~= "table" or not readable(itemKey.itemID) or not M.Number(itemKey.itemID) then return end
     local id = itemKey.itemID
     local n = C_AuctionHouse.GetNumItemSearchResults(itemKey) or 0
@@ -241,14 +264,76 @@ function P:OnItemResults(itemKey)
     record(id, results, count, n > 100 or full == false)
 end
 
--- Which auction house you're standing at. Neutral AHs are in Booty Bay,
--- Gadgetzan and Everlook (classic and modern map IDs). A game-computed
--- deposit, when we have one, overrides this (see Analysis).
 local NEUTRAL_MAPS = { [1434] = true, [1446] = true, [1452] = true, [210] = true, [224] = true, [71] = true, [83] = true }
+local CAPITAL_MAPS = { [1453] = true, [1454] = true, [1455] = true, [1456] = true, [1457] = true, [1458] = true,
+    [84] = true, [85] = true, [87] = true, [88] = true, [89] = true, [90] = true }
+local BLACKWATER_NPCS = { [8661] = true, [9857] = true, [9858] = true, [15677] = true, [15681] = true, [258878] = true }
+
+-- Some clients provide only the map at AH_SHOW. Limit the trading camp
+-- fallback to the auctioneer's immediate vicinity on the observed maps.
+local CAMPS = { [44] = { .097, .720 }, [1433] = { .097, .720 }, [1413] = { .499, .295 } }
+
 function P:DetectVenue()
+    local guid = UnitGUID and UnitGUID("npc")
+    local id = readable(guid) and type(guid) == "string" and guid:match("^Creature%-%d+%-%d+%-%d+%-%d+%-(%d+)%-")
+    if BLACKWATER_NPCS[tonumber(id)] then return "neutral" end
     local map = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
-    self.venue = readable(map) and NEUTRAL_MAPS[map] and "neutral" or "faction"
-    return self.venue
+    if not readable(map) then return end
+    local camp = CAMPS[map]
+    if camp and C_Map.GetPlayerMapPosition then
+        local pos = C_Map.GetPlayerMapPosition(map, "player")
+        if pos then
+            local x, y = pos:GetXY()
+            if readable(x) and readable(y) and M.Number(x) and M.Number(y)
+                and math.abs(x - camp[1]) < .012 and math.abs(y - camp[2]) < .012 then return "neutral" end
+        end
+    end
+    if NEUTRAL_MAPS[map] then return "neutral" end
+    if CAPITAL_MAPS[map] then return "faction" end
+end
+
+function P:ViewVenue()
+    if self.ahOpen then return self.venue end
+    return self.lastVenue or "faction"
+end
+
+-- Account SavedVariables cover multiple characters. Blackwater is shared
+-- across factions within one regional ruleset.
+function P:MarketKey(venue)
+    venue = venue or self:ViewVenue()
+    if not venue then return end
+    if not self.marketPrefix then
+        local function active(key)
+            local rule = Enum and Enum.GameRule and Enum.GameRule[key]
+            return rule and C_GameRules and C_GameRules.IsGameRuleActive(rule)
+        end
+        local ruleset
+        if active("PvPRuleset") then ruleset = active("RPRuleset") and "RPPvP" or "PvP"
+        elseif active("RPRuleset") then ruleset = "RP"
+        elseif active("HardcoreRuleset") then ruleset = "HC"
+        else ruleset = "PvE" end
+        self.marketPrefix = tostring(GetCurrentRegion and GetCurrentRegion() or "local") .. "/" .. ruleset .. "/"
+    end
+    if venue == "neutral" then return self.marketPrefix .. "Blackwater" end
+    local faction = UnitFactionGroup and UnitFactionGroup("player")
+    if faction == "Alliance" or faction == "Horde" then return self.marketPrefix .. faction end
+end
+
+-- The optional companion contains public hourly asks, never player scans.
+-- Its day numbers must have the same origin as the installed Auctionator.
+function P:HistoryReference()
+    local ref = AuctionHouseProfitsReference
+    if type(ref) == "table" and type(ref.items) == "table" and ref.market == self:MarketKey("faction")
+        and Auctionator and Auctionator.Constants and ref.epoch == Auctionator.Constants.SCAN_DAY_0 then
+        return ref.items, ref.visitHints
+    end
+end
+
+function P:SetVenue(venue)
+    self.venue = venue
+    if venue then self.lastVenue = venue end
+    D:Touch()
+    notify(nil)
 end
 
 function P:Attach(scope)
@@ -256,7 +341,7 @@ function P:Attach(scope)
         local ok, err = scope:Event(event, fn)
         if not ok then error(err.message) end
     end
-    on("AUCTION_HOUSE_SHOW", function() P.ahOpen = true; P:DetectVenue(); notify(nil) end)
+    on("AUCTION_HOUSE_SHOW", function() P.ahOpen = true; P:SetVenue(P:DetectVenue()) end)
     on("AUCTION_HOUSE_CLOSED", function() P.ahOpen = false; P.pending = nil; P.venue = nil; P.queue = nil; notify(nil) end)
     on("COMMODITY_SEARCH_RESULTS_UPDATED", function(itemID) P:OnCommodityResults(itemID) end)
     on("COMMODITY_SEARCH_RESULTS_ADDED", function(itemID) P:OnCommodityResults(itemID) end)

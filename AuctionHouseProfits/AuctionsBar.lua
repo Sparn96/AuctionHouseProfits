@@ -188,12 +188,14 @@ function B:Refresh()
     if price then
         local q = A.Quote(self.app, self.itemID, qty, price, now)
         local parts = {}
-        if q.profit then
+        if not q.venue then
+            parts[#parts + 1] = "AH unidentified; choose /ahp house faction or neutral."
+        elseif q.profit then
             parts[#parts + 1] = "If sold " .. U.Money(q.profit, true, true) .. color(MUTED, " (" .. U.Money(q.profitUnit, true, true) .. color(MUTED, " each)"))
         else
             parts[#parts + 1] = color(MUTED, "Cost unknown")
         end
-        parts[#parts + 1] = color(MUTED, "deposit ") .. U.Money(q.deposit)
+        if q.deposit then parts[#parts + 1] = color(MUTED, "deposit ") .. U.Money(q.deposit) end
         if q.ahead then
             parts[#parts + 1] = (q.ahead == 0 and color(GOOD, "first in line") or color(MUTED, (BreakUpLargeNumbers and BreakUpLargeNumbers(q.ahead) or q.ahead) .. " ahead"))
         end
@@ -211,7 +213,7 @@ function B:Refresh()
         parts[#parts + 1] = "Yours: " .. o.listed .. " listed" .. (cheapest and (" at " .. U.Money(cheapest)) or "")
     end
     local unitCost = A.CostBasis(self.app, self.itemID, now)
-    if o and o.sold > 0 then
+    if o and o.sold > 0 and a.venue then
         local r = M.SaleProfit(o.soldGross, o.sold, unitCost, M.CutRate(a.rules, a.venue))
         parts[#parts + 1] = o.sold .. " sold" .. (r.profit and (", " .. U.Money(r.profit, true, true) .. color(MUTED, " profit")) or "")
     end

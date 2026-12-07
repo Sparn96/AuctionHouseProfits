@@ -729,9 +729,11 @@ local function segment(parent, pool, i)
 end
 
 function U:BuildChart(content, x, y)
-    local title = text(content, "GameFontNormalSmall")
-    title:SetPoint("TOPLEFT", x, y)
-    title:SetText("Price & volume")
+    local dailyTab = textTab(content, "Auctionator daily", function() U.historyMode = "daily"; U:RefreshDetail() end)
+    dailyTab:SetPoint("TOPLEFT", x, y)
+    dailyTab:SetWidth(98)
+    local localTab = textTab(content, "Local scans", function() U.historyMode = "local"; U:RefreshDetail() end)
+    localTab:SetPoint("TOPLEFT", x + 102, y)
     local range = text(content, "GameFontDisableSmall")
     range:SetPoint("TOPRIGHT", content, "TOPLEFT", x + CHART_W, y)
     range:SetJustifyH("RIGHT")
@@ -775,6 +777,35 @@ function U:BuildChart(content, x, y)
         sold:Hide()
         columns[i] = { frame = col, bar = bar, sold = sold }
     end
+    local daily = CreateFrame("Frame", nil, content)
+    daily:SetSize(CHART_W, CHART_H + 36)
+    daily:SetPoint("TOPLEFT", x, y - 16)
+    local function cell(label, left, top, width)
+        local t = text(daily, "GameFontHighlightSmall")
+        t:SetPoint("TOPLEFT", left, top)
+        t:SetWidth(width)
+        if left > 0 then t:SetJustifyH("RIGHT") end
+        t:SetText(label)
+        return t
+    end
+    local rows = {}
+    local function row(top, day, low, high, qty)
+        return { cell(day, 0, top, 68), cell(low, 69, top, 69), cell(high, 139, top, 69), cell(qty, 210, top, 50) }
+    end
+    row(0, "Date", "Low / unit", "High / unit", "Peak listed")
+    for i = 1, 5 do rows[i] = row(-16 * i, "", "", "", "") end
+    local message = cell("", 0, -35, CHART_W)
+    local note = cell("Range of the cheapest listings seen each day.\nAuctionator pools scans across auction houses.", 0, -117, CHART_W)
+    note:SetWordWrap(true)
+    local function pageButton(label, left, step)
+        local b = textTab(daily, label, function() U.dailyPage = (U.dailyPage or 1) + step; U:RefreshDetail() end)
+        b:SetPoint("TOPLEFT", left, -97)
+        b:SetWidth(64)
+        b.line:Hide()
+        return b
+    end
+    self.daily = { frame = daily, rows = rows, message = message, note = note, tab = dailyTab, localTab = localTab,
+        newer = pageButton("< Newer", 0, -1), older = pageButton("Older >", 197, 1), page = cell("", 70, -97, 80) }
     self.chart = { area = area, range = range, qtyMax = qtyMax, priceTop = priceTop, priceBottom = priceBottom,
         empty = empty, legend = legend, columns = columns, lines = {}, slot = slot }
 end
@@ -802,6 +833,47 @@ end
 
 function U:RefreshChart(a)
     local c, now = self.chart, time()
+    local d = self.daily
+    local showDaily = self.historyMode == "daily" or (not self.historyMode and Auctionator and Auctionator.Database ~= nil)
+    d.frame:SetShown(not not showDaily)
+    d.tab.line:SetShown(not not showDaily)
+    d.localTab.line:SetShown(not showDaily)
+    c.area:SetShown(not showDaily)
+    c.legend:SetShown(not showDaily)
+    c.range:SetShown(not showDaily)
+    if showDaily then
+        local entries, message = P:DailyHistory(a.id)
+        local pages = math.max(1, math.ceil(#entries / #d.rows))
+        local page = math.max(1, math.min(self.dailyPage or 1, pages))
+        self.dailyPage = page
+        d.page:SetText(#entries > 0 and (page .. " / " .. pages) or "")
+        d.newer:SetShown(page > 1)
+        d.older:SetShown(page < pages)
+        d.message:SetText(message or "")
+        local reference, visits = P:HistoryReference()
+        visits = visits and visits[a.id]
+        local days = reference and reference[a.id]
+        d.note:SetText(days and "Daily cheapest asks. A? Alliance · B? Blackwater\nEstimated from scan visits or hourly asks. Blank = unresolved."
+            or "Range of the cheapest listings seen each day.\nAuctionator pools scans across auction houses.")
+        local function observedPrice(value, hints, visit)
+            local house = visit and visit[value] or hints and hints[value]
+            local suffix = house == 1 and " A?" or house == 2 and " B?" or house == 3 and " A/B?" or ""
+            return Money(value) .. color(ACCENT, suffix)
+        end
+        for i, cells in ipairs(d.rows) do
+            local entry = entries[(page - 1) * #d.rows + i]
+            local day = entry and entry.date
+            local epoch = Auctionator and Auctionator.Constants and Auctionator.Constants.SCAN_DAY_0
+            if entry and epoch and date then day = date("%Y-%m-%d", epoch + tonumber(entry.rawDay) * 86400) end
+            cells[1]:SetText(day or "")
+            local hints = entry and days and days[tonumber(entry.rawDay)]
+            local visit = entry and visits and visits[tonumber(entry.rawDay)]
+            cells[2]:SetText(entry and observedPrice(entry.minSeen, hints, visit) or "")
+            cells[3]:SetText(entry and observedPrice(entry.maxSeen, hints, visit) or "")
+            cells[4]:SetText(entry and (M.Number(entry.available) and count(entry.available) or "—") or "")
+        end
+        return
+    end
     local history = a.history or {}
     local from, to = chartSpan(history, now)
     local buckets = M.Buckets(history, from, to, CHART_BUCKETS, a.activity and a.activity.boughtAt)
@@ -972,6 +1044,7 @@ function U:ToggleScanList()
 end
 
 function U:Select(id)
+    if self.selected ~= id then self.dailyPage = 1 end
     self.selected = id
     self:RefreshDetail()
     self:DrawRows() -- moves the highlight; nothing in the list changed
@@ -1226,6 +1299,7 @@ function U:RefreshDetail()
         subParts[#subParts + 1] = "sold " .. count(a.sales.qty) .. " this week" ..
             (a.sales.profit and (", " .. Money(a.sales.profit, true, true)) or "")
     end
+    if P.ahOpen and not P.venue then subParts = { "House unidentified. Set /ahp house neutral or /ahp house faction." } end
     self.sub:SetText(table.concat(subParts, " · "))
 
     local scanning = P:IsScanning(id)
@@ -1288,22 +1362,26 @@ function U:RefreshDetail()
         local cut = M.CutRate(a.rules, venue) * 100
         local here = P.ahOpen and a.venue == venue and color(GOOD, "  you're here") or ""
         card.head:SetText(string.format("%s AH · %s%% cut · %dh", venue == "faction" and "Faction" or "Neutral", cut, hours) .. here)
-        if r and a.price then
+        local target = a.venuePrices[venue]
+        local source = a.priceKind == "yours" and "Your price " or "List at "
+        if venue == a.venue and a.priceKind == "market" and a.market and a.market.source ~= "scan" then source = a.market.label .. " " end
+        local targetLabel = target and (source .. Money(target)) or "No price for this house"
+        if r and target then
             card.profit:SetText(Money(r.profitTotal, true, true) .. color(MUTED, "  for " .. stackText))
             card.line1:SetText("Per unit " .. Money(r.profitUnit, true, true) .. "   Margin " .. pct(r.margin) .. "   ROI " .. pct(r.roi))
-            card.line2:SetText("Break-even " .. Money(math.ceil(r.breakEvenUnit)) .. " / unit")
+            card.line2:SetText(targetLabel .. " · Break-even " .. Money(math.ceil(r.breakEvenUnit)))
             local depNote = a.gameDepositVenue == venue and " (from game)" or ""
             card.line3:SetText("Deposit " .. Money(r.deposit) .. depNote .. " · expect to lose " .. Money(r.lost))
         elseif r then
             card.profit:SetText(color(MUTED, "Set your price"))
             card.line1:SetText("Break-even " .. Money(math.ceil(r.breakEvenUnit)) .. " / unit")
             card.line2:SetText("Deposit " .. Money(r.deposit) .. " per stack")
-            card.line3:SetText("")
+            card.line3:SetText(targetLabel)
         else
             card.profit:SetText(color(MUTED, "Cost unknown"))
             card.line1:SetText("Visit the vendor, or set a cost override.")
             card.line2:SetText("Deposit " .. Money(a.deposit[venue]) .. " per stack")
-            card.line3:SetText("")
+            card.line3:SetText(targetLabel)
         end
     end
     self.cards.neutral.frame:SetShown(a.showNeutral)
