@@ -10,4 +10,5 @@ for f in AuctionHouseProfits/*.lua AuctionHouseProfits/Libs/SomethingNeedDoing/*
 done
 "$LUA" tests/model_test.lua
 "$LUA" tests/runtime_test.lua
+python3 -B tests/market_refresh_test.py
 python3 tools/package.py

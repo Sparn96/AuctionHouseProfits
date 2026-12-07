@@ -1,5 +1,7 @@
 # Auction House Profits
 
+Open **Profits → Markets** or type `/ahp markets` to compare the faction and Blackwater houses, find craft margins across professions, and schedule batches. **Track timing** requests deeper history on your next desktop data refresh. [Fork setup and data refresh](https://github.com/Sparn96/AuctionHouseProfits#market-prices-spreads-and-craft-planning) · [Data by Umbral Market](https://umbralmarket.com/forever) · [Hourly listings and estimated sales](https://auctionhouse.tk.gg/data/)
+
 Is it worth buying this from a vendor and selling it on the auction house? This add-on answers that for WoW: Forever. It also works the other way round: its vendor sniper finds auctions a vendor will pay more for, and buys them one press at a time. It covers the AH cut, deposits you'll lose on listings that don't sell, faction versus neutral auction houses, and what your reputation discount changes.
 
 ## Where to find it

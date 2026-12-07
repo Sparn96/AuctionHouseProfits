@@ -1400,6 +1400,89 @@ test("selected Auctionator history pages daily asks and distinguishes optional h
     AuctionHouseProfitsReference = nil
 end)
 
+test("Auctionator vendor import and late merchant stock reach the existing Profits price", function()
+    local old, inventory = AUCTIONATOR_VENDOR_PRICE_CACHE, MERCHANT
+    AUCTIONATOR_VENDOR_PRICE_CACHE = { ["99981"] = 12.5, __dbversion = 4, ["99981:0"] = 1 }
+    ns.Merchant:ImportVendorCache()
+    local a=ns.Analysis.Item(ns.App,99981,time())
+    assert(a.unitCost==12.5 and a.costSource=="Auctionator vendor" and not a.vendor)
+    MERCHANT = {}
+    W.event("MERCHANT_SHOW")
+    MERCHANT = {{id=99981,info={name="Test reagent",price=18,stackCount=2,numAvailable=-1}}}
+    W.event("MERCHANT_UPDATE"); settle()
+    a=ns.Analysis.Item(ns.App,99981,time())
+    assert(a.vendor and math.abs(a.unitCost-9)<.001,"merchant bundle price supersedes imported price")
+    W.event("MERCHANT_CLOSED")
+    AUCTIONATOR_VENDOR_PRICE_CACHE, MERCHANT=old,inventory
+end)
+
+test("market, materials and schedule work from the Profits entry point", function()
+    local K,V=ns.Market,ns.MarketPanel
+    local oldDate,oldFeed=date,AuctionHouseProfitsMarkets
+    date=os.date
+    local now=time()
+    local function quote(name,ask,base)
+        return {name,ask,300,base,145,70,23,4,16,7}
+    end
+    local input,product=99001,99002
+    local catalog={names={[input]="Forge test metal",[product]="Forge test item"},vendors={},recipes={
+        [991]={"Forge test item","Blacksmithing",product,2,{{input,3}}},
+        [992]={"Stitched test item","Tailoring",product,2,{{input,3}}},
+        [993]={"Test service","Enchanting",0,1,{{input,3}}}}}
+    AuctionHouseProfitsMarkets={market=ns.Prices:MarketKey("faction"),timezone="America/Los_Angeles",catalog=catalog,houses={
+        faction={stamp=now,items={[input]=quote("Metal",100,180),[product]=quote("Output",500,500)}},
+        neutral={stamp=now,items={[input]=quote("Metal",250,250),[product]=quote("Output",1000,900)}}}}
+    local c=K:Context(now)
+    local route=K.Route(c,input)
+    assert(route.from=="faction" and route.to=="neutral" and route.gain==112)
+    local x=K.Craft(c,catalog.recipes[991],2)
+    assert(x.sale.house=="neutral" and x.cost==600 and x.raw==1275 and x.sale.net==3060)
+    assert(x.action=="Buy and craft" and x.floor==177)
+    assert(K.Craft(c,catalog.recipes[992],2).gain==2460)
+    assert(K.Craft(c,catalog.recipes[993],1).action=="Service / no auction output")
+    local sell=catalog.recipes[991]
+    AuctionHouseProfitsMarkets.houses.neutral.items[product]=quote("Output",50,50)
+    AuctionHouseProfitsMarkets.houses.faction.items[product]=quote("Output",50,50)
+    assert(K.Craft(K:Context(now),sell,1).action=="Sell materials if owned")
+    assert(not K.Route(K:Context(now+7201),input),"stale prices cannot rank")
+    local prior=AUCTIONATOR_SHOPPING_LISTS
+    AUCTIONATOR_SHOPPING_LISTS={{name="Reagents",items={'"Forge test metal"'}}}
+    ns.UI.selected=input
+    ns.UI.marketsButton:GetScript("OnClick")()
+    assert(V.frame:IsShown() and V.detail:GetText():find("Buy candidate"))
+    V.track:GetScript("OnClick")(); assert(AuctionHouseProfitsTimingItems[input])
+    V.tabs.Recipes:GetScript("OnClick")()
+    V.search:SetText("Stitched"); V.search:GetScript("OnEnterPressed")(V.search)
+    assert(#V.all==1 and V.selected==992)
+    V.count:SetText("3"); V.due:SetText("2026-12-07 18:00")
+    V.save:GetScript("OnClick")()
+    assert(V.mode=="Schedule" and V.job.id==992 and V.job.batches==3)
+    assert(AuctionHouseProfitsTimingItems[product])
+    V.advance:GetScript("OnClick")(); assert(V.job.stage==2)
+    V.count:SetText("2"); V.save:GetScript("OnClick")(); assert(V.job.batches==2 and #K:State().jobs==1)
+    V.remove:GetScript("OnClick")(); assert(#K:State().jobs==0)
+    local key=K.AddRecipe("Cooking | Test meal | 99002x3 | 99001x1")
+    assert(key and K:State().custom[key][4]==3)
+    V.frame:Hide()
+    AUCTIONATOR_SHOPPING_LISTS,AuctionHouseProfitsMarkets,date=prior,oldFeed,oldDate
+end)
+
+test("private Auctionator snapshot remains readable with the source addon disabled", function()
+    local old, cache, lists, oldDate = Auctionator, AUCTIONATOR_VENDOR_PRICE_CACHE, AUCTIONATOR_SHOPPING_LISTS, date
+    Auctionator, AUCTIONATOR_VENDOR_PRICE_CACHE, AUCTIONATOR_SHOPPING_LISTS, date = nil, nil, nil, os.date
+    local key=ns.Prices:MarketKey("faction")
+    AuctionHouseProfitsImported={market=key,epoch=1577836800,items={[99980]={120,{{10,90,120,8}}}},
+        vendors={[99980]=40},lists={{name="Imported",items={'"Metal"'}}},postings={}}
+    ns.Merchant:ImportVendorCache()
+    assert(ns.Merchant:ReferenceCost(99980)==40)
+    assert(ns.Prices:DailyHistory(99980)[1].minSeen==90 and ns.Prices.SOURCES.auctionator.get(99980)==120)
+    assert(ns.Market.Shopping()[1].terms[1]=="metal")
+    AuctionHouseProfitsImported.market="different market"
+    assert(#ns.Prices:DailyHistory(99980)==0)
+    AuctionHouseProfitsImported=nil
+    Auctionator, AUCTIONATOR_VENDOR_PRICE_CACHE, AUCTIONATOR_SHOPPING_LISTS, date=old,cache,lists,oldDate
+end)
+
 test("no errors were reported", function()
     assert(#W.errors == 0, W.errors[1])
 end)

@@ -15,11 +15,36 @@ local function itemInfo(id)
 end
 R.ItemInfo = itemInfo
 
+-- Auctionator caches the discounted unit price charged for unlimited stock.
+-- Preserve the price as seen without applying a second reputation discount.
+function R:ImportVendorCache()
+    local source = AUCTIONATOR_VENDOR_PRICE_CACHE or (ns.Prices:Imported() or {}).vendors
+    if not D.db or D.readOnly or type(source) ~= "table" then return end
+    local prices = {}
+    for key, value in pairs(source) do
+        local id = tonumber(key)
+        if id and id > 0 and id == math.floor(id) and M.Number(value) and value > 0 then prices[id] = value end
+    end
+    D.db.auctionatorVendors = prices
+    D:Touch()
+end
+
+function R:ReferenceCost(id)
+    local cached = D.db and D.db.auctionatorVendors
+    local value = type(cached) == "table" and cached[id]
+    if not value then
+        local imported = ns.Prices:Imported()
+        value = imported and imported.vendors[id]
+    end
+    if M.Number(value) and value > 0 then return value, "Auctionator vendor" end
+    local catalog = AuctionHouseProfitsMarkets and AuctionHouseProfitsMarkets.catalog or ns.RecipeCatalog
+    if catalog and catalog.vendors[id] then return catalog.vendors[id], "Vendor catalog" end
+end
+
 local function merchantItem(i)
     if C_MerchantFrame and C_MerchantFrame.GetItemInfo then
         local info = C_MerchantFrame.GetItemInfo(i)
         if type(info) == "table" then return info end
-        return nil
     end
     if GetMerchantItemInfo then -- older clients
         local name, texture, cost, qty, available, purchasable, usable, extended = GetMerchantItemInfo(i)
@@ -31,8 +56,13 @@ end
 
 local function itemIDAt(i)
     local id = GetMerchantItemID and GetMerchantItemID(i)
+    if not id and C_MerchantFrame and C_MerchantFrame.GetItemID then id = C_MerchantFrame.GetItemID(i) end
     if M.Number(id) and id > 0 then return id end
     local link = GetMerchantItemLink and GetMerchantItemLink(i)
+    if readable(link) and type(link) == "string" then
+        local linked = tonumber(link:match("item:(%d+)"))
+        if linked then return linked end
+    end
     if link and C_Item and C_Item.GetItemInfoInstant then
         id = C_Item.GetItemInfoInstant(link)
         if M.Number(id) and id > 0 then return id end
@@ -42,7 +72,8 @@ end
 -- Scan the open merchant. Returns how many items were recorded, and the
 -- ids whose item info was not cached yet (retry when it arrives).
 function R:Scan(now)
-    if not GetMerchantNumItems then return 0, {} end
+    local numItems = GetMerchantNumItems or (C_MerchantFrame and C_MerchantFrame.GetNumItems)
+    if not numItems then return 0, {} end
     local reaction = UnitReaction and UnitReaction("npc", "player")
     if not readable(reaction) or not M.STANDING_BY_REACTION[reaction] then reaction = 4 end
     local npc = UnitName and UnitName("npc")
@@ -50,7 +81,7 @@ function R:Scan(now)
     local zone = GetRealZoneText and GetRealZoneText() or nil
     if npc then D:SetStanding(npc, reaction, now) end
     local recorded, missing, ratios = 0, {}, {}
-    local count = GetMerchantNumItems() or 0
+    local count = numItems() or 0
     for i = 1, count do
         local info = merchantItem(i)
         local id = itemIDAt(i)

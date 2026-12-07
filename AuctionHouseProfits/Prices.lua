@@ -9,17 +9,29 @@ local function price(v)
     return readable(v) and M.Number(v) and v > 0 and math.floor(v + 0.5) or nil
 end
 
+function P:Imported()
+    local data = AuctionHouseProfitsImported
+    if data and data.market == self:MarketKey("faction") then return data end
+end
+
 -- Each external source is optional and wrapped in pcall: a broken or
 -- changed third-party API must never break this addon.
 P.SOURCES = {
     auctionator = {
         label = "Auctionator (pooled)",
         available = function()
-            return type(Auctionator) == "table" and type(Auctionator.API) == "table" and type(Auctionator.API.v1) == "table"
+            return P:Imported() ~= nil or type(Auctionator) == "table" and type(Auctionator.API) == "table" and type(Auctionator.API.v1) == "table"
                 and type(Auctionator.API.v1.GetAuctionPriceByItemID) == "function"
         end,
         get = function(id)
-            local ok, v = pcall(Auctionator.API.v1.GetAuctionPriceByItemID, ADDON, id)
+            local api = Auctionator and Auctionator.API and Auctionator.API.v1
+            if not api or type(api.GetAuctionPriceByItemID) ~= "function" then
+                local imported = P:Imported()
+                local r = imported and imported.items[id]
+                if r and r[2][1] then return price(r[1]), math.max(0, time() - imported.epoch - r[2][1][1]*86400) end
+                return
+            end
+            local ok, v = pcall(api.GetAuctionPriceByItemID, ADDON, id)
             if not ok then return nil end
             local age
             if type(Auctionator.API.v1.GetAuctionAgeByItemID) == "function" then
@@ -66,6 +78,16 @@ end
 function P:DailyHistory(id)
     local db = Auctionator and Auctionator.Database
     if not db or type(db.GetPriceHistory) ~= "function" then
+        local imported = self:Imported()
+        local item = imported and imported.items[id]
+        if item then
+            local rows = {}
+            for _, d in ipairs(item[2]) do
+                rows[#rows+1] = {rawDay=d[1],date=date("%Y-%m-%d",imported.epoch+d[1]*86400),
+                    minSeen=d[2],maxSeen=d[3],available=d[4]}
+            end
+            return rows
+        end
         return {}, "Auctionator price history unavailable."
     end
     local ok, entries = pcall(db.GetPriceHistory, db, tostring(id))
@@ -324,7 +346,7 @@ end
 function P:HistoryReference()
     local ref = AuctionHouseProfitsReference
     if type(ref) == "table" and type(ref.items) == "table" and ref.market == self:MarketKey("faction")
-        and Auctionator and Auctionator.Constants and ref.epoch == Auctionator.Constants.SCAN_DAY_0 then
+        and ref.epoch == ((Auctionator and Auctionator.Constants and Auctionator.Constants.SCAN_DAY_0) or (self:Imported() or {}).epoch) then
         return ref.items, ref.visitHints
     end
 end

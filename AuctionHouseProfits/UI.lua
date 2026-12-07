@@ -216,7 +216,7 @@ function U:Build()
     top:SetHeight(TOP_H)
     self.top = top
     local search = control(top, "search", "input")
-    search:SetSize(LIST_W - 36, 22)
+    search:SetSize(LIST_W - 45, 22)
     search:SetPoint("LEFT", 8, 0)
     local hint = text(search, "GameFontDisableSmall")
     hint:SetPoint("LEFT", 8, 0)
@@ -230,7 +230,7 @@ function U:Build()
     self.search = search
 
     local filter = control(top, "filter", "dropdown")
-    filter:SetSize(130, 22)
+    filter:SetSize(112, 22)
     filter:SetPoint("LEFT", search, "RIGHT", 8, 0)
     self.filterDropdown = filter
     local filters = {
@@ -247,7 +247,7 @@ function U:Build()
     self.filters = filters
 
     local sort = control(top, "sort", "dropdown")
-    sort:SetSize(130, 22)
+    sort:SetSize(116, 22)
     sort:SetPoint("LEFT", filter, "RIGHT", 6, 0)
     local sorts = {
         { value = "day", label = "Profit per day" },
@@ -279,8 +279,12 @@ function U:Build()
     end)
     sniper:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
     self.sniperButton = sniper
+    local markets = button(top, "markets", "Markets", 76)
+    markets:SetPoint("RIGHT", sniper, "LEFT", -5, 0)
+    markets:SetScript("OnClick", function() ns.MarketPanel:Open(U.selected) end)
+    self.marketsButton = markets
     local status = text(top, "GameFontDisableSmall")
-    status:SetPoint("RIGHT", sniper, "LEFT", -10, 0)
+    status:SetPoint("RIGHT", markets, "LEFT", -3, 0)
     status:SetPoint("LEFT", sort, "RIGHT", 8, 0)
     status:SetJustifyH("RIGHT")
     self.status = status
@@ -834,7 +838,7 @@ end
 function U:RefreshChart(a)
     local c, now = self.chart, time()
     local d = self.daily
-    local showDaily = self.historyMode == "daily" or (not self.historyMode and Auctionator and Auctionator.Database ~= nil)
+    local showDaily = self.historyMode == "daily" or (not self.historyMode and ((Auctionator and Auctionator.Database ~= nil) or P:Imported()))
     d.frame:SetShown(not not showDaily)
     d.tab.line:SetShown(not not showDaily)
     d.localTab.line:SetShown(not showDaily)
@@ -968,6 +972,8 @@ function U:CostTooltip(owner)
             end
         end
         GameTooltip:AddLine("Standing updates when you visit, target or mouse over a vendor.", .6, .6, .6, true)
+    elseif a.costSource then
+        GameTooltip:AddLine(a.costSource .. " price per unit.", 1, 1, 1, true)
     else
         GameTooltip:AddLine("Open this item's vendor to record its price.", 1, 1, 1, true)
     end
@@ -1312,9 +1318,12 @@ function U:RefreshDetail()
 
     -- Stats
     local s = self.stats
-    local buysAt = info.vendorPays > 0 and ("buys back at " .. Money(info.vendorPays)) or "can't sell to vendors"
+    local buysAt = info.vendorPays > 0 and ("buys back at " .. Money(info.vendorPays)) or (info.sellKnown and "can't sell to vendors" or "vendor payout unknown")
     if a.baseUnit then
         s.vendor.value:SetText(Money(a.baseUnit) .. (a.vendor.qty > 1 and color(MUTED, " /" .. a.vendor.qty) or ""))
+        s.vendor.sub:SetText(buysAt)
+    elseif a.referenceCost then
+        s.vendor.value:SetText(Money(a.referenceCost))
         s.vendor.sub:SetText(buysAt)
     else
         s.vendor.value:SetText(color(MUTED, "unknown"))
@@ -1324,7 +1333,7 @@ function U:RefreshDetail()
         s.cost.value:SetText(Money(a.unitCost))
         local d = M.Discount(a.rules, a.standing)
         local sd = M.STANDING_BY_REACTION[a.standing]
-        local basis = a.costOverride and "your override" or ((sd and sd.label or "Neutral") .. (d > 0 and (", " .. d .. "% off") or ", full price"))
+        local basis = a.costOverride and "your override" or a.costSource or ((sd and sd.label or "Neutral") .. (d > 0 and (", " .. d .. "% off") or ", full price"))
         s.cost.sub:SetText(basis)
     else
         s.cost.value:SetText(color(MUTED, "unknown"))

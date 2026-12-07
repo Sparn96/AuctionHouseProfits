@@ -24,7 +24,17 @@ function A.Info(id)
     for k, v in pairs(saved) do info[k] = v end
     if live then for k, v in pairs(live) do info[k] = v end end
     info.id = id
-    info.name = info.name or ("item:" .. id)
+    local catalog = AuctionHouseProfitsMarkets and AuctionHouseProfitsMarkets.catalog or ns.RecipeCatalog
+    info.name = info.name or catalog.names[id] or ("item:" .. id)
+    if not M.Number(info.sellPrice) then
+        info.sellPrice = catalog.sellback and catalog.sellback[id]
+        local feed = AuctionHouseProfitsMarkets and AuctionHouseProfitsMarkets.houses
+        if feed and not info.sellPrice then
+            local row = feed.faction.items[id] or feed.neutral.items[id]
+            info.sellPrice = row and row[11]
+        end
+    end
+    info.sellKnown = M.Number(info.sellPrice)
     info.maxStack = M.Number(info.maxStack) and info.maxStack > 0 and info.maxStack or 1
     info.sellPrice = M.Number(info.sellPrice) and info.sellPrice or 0
     -- sellPrice still sets the AH deposit; vendorPays is what selling to one gets.
@@ -109,6 +119,7 @@ function A.Item(app, id, now)
         out.observedUnit = vendor.price / vendor.qty
         out.baseUnit = pick.base
     end
+    if not pick then out.referenceCost, out.costSource = R:ReferenceCost(id) end
     out.standing = pick and pick.standing or 4
     out.standingTime = pick and pick.standingTime
     out.costOverride = M.Number(plan.cost) and plan.cost or nil
@@ -116,6 +127,8 @@ function A.Item(app, id, now)
         out.unitCost = out.costOverride
     elseif out.baseUnit then
         out.unitCost = M.UnitCostAt(rules, out.baseUnit, out.standing)
+    else
+        out.unitCost = out.referenceCost
     end
 
     out.stackSize = M.Number(plan.stackSize) and plan.stackSize >= 1 and math.floor(plan.stackSize) or info.maxStack
@@ -250,7 +263,7 @@ function A.Summary(app, id, now)
     local a = A.Item(app, id, now)
     local best = a.best
     return { id = id, name = a.info.name, icon = a.info.icon, quality = a.info.quality, link = a.info.link,
-        hasVendor = a.vendor ~= nil, unitCost = a.unitCost, market = a.price,
+        hasVendor = a.vendor ~= nil or a.referenceCost ~= nil, unitCost = a.unitCost, market = a.price,
         profitUnit = best and best.profitUnit, margin = best and best.margin, npc = a.vendor and a.vendor.npc,
         activity = a.activity, perDay = a.perDay }
 end
@@ -319,6 +332,9 @@ function A.List(app, filter, query, merchantName, now, sort)
             if filter == "all" or (next(vendors) and (filter ~= "merchant" or (merchantName and vendors[merchantName]))) then
                 candidates[id] = true
             end
+        end
+        if filter == "vendor" or filter == "all" then
+            for id in pairs(type(db.auctionatorVendors) == "table" and db.auctionatorVendors or {}) do candidates[id] = true end
         end
         if filter == "all" then
             local market = D:Market()

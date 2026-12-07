@@ -1,7 +1,7 @@
 local ADDON, ns = ...
 local M, D, P, R, U, T = ns.Model, ns.Data, ns.Prices, ns.Merchant, ns.UI, ns.AuctionTab
 local S, B, N, SP, MB = ns.Post, ns.AuctionsBar, ns.Snipe, ns.SnipePanel, ns.MerchantBuy
-local VERSION = "0.5.1-fork.1"
+local VERSION = "0.5.1-fork.2"
 
 -- WoW Forever only (interface 16001). Other clients have different AH rules.
 local interface = select(4, GetBuildInfo())
@@ -94,6 +94,7 @@ local function onMerchantShow()
     ns.lastMerchant = { npc = readable(npc) and npc or nil, reaction = reaction, count = count }
     for _, id in ipairs(missing) do waiting[id] = true end
     if count > 0 then publish() end
+    return count
 end
 
 local function attachAH()
@@ -104,9 +105,18 @@ end
 
 app:OnReady(function()
     D:Load(time())
+    R:ImportVendorCache()
     P:Attach(core)
     P.after = function(delay, key, fn) core:After(delay, key, fn) end
-    P:OnChange(function(id) publish(id) end)
+    P:OnChange(function(id)
+        publish(id)
+        local panel = ns.MarketPanel
+        if panel.frame and panel.frame:IsShown() then
+            core:After(0.2, "market-detail", function()
+                if panel.frame:IsShown() then panel.c = ns.Market:Context(time()); panel:Detail() end
+            end)
+        end
+    end)
     N.after = function(delay, key, fn) core:After(delay, key, fn) end
     N:Attach(app, core)
     N:OnChange(function() SP:RequestRefresh(); U:RefreshBuy() end)
@@ -117,12 +127,23 @@ app:OnReady(function()
         -- After a post, re-read the item's listings so "ahead" counts are current.
         if id and not S:IsBusy() and P.ahOpen then core:After(0.5, "rescan", function() P:Scan(id) end) end
     end)
-    required(core:Event("MERCHANT_SHOW", onMerchantShow))
+    local merchantOpen
+    required(core:Event("MERCHANT_SHOW", function()
+        merchantOpen = true
+        if onMerchantShow() == 0 then
+            core:After(0.5, "merchant-stock", function() if merchantOpen then onMerchantShow() end end)
+        end
+    end))
+    required(core:Event("MERCHANT_UPDATE", function()
+        if merchantOpen then core:After(0.15, "merchant-stock-update", function()
+            if merchantOpen then onMerchantShow() end
+        end) end
+    end))
     R.after = function(delay, key, fn) core:After(delay, key, fn) end
     R.onChange = function() MB:Refresh() end
     R.onEnd = function(b) MB:Finished(b) end
     MB:Attach(app, core)
-    required(core:Event("MERCHANT_CLOSED", function() R:MerchantClosed() end))
+    required(core:Event("MERCHANT_CLOSED", function() merchantOpen = false; R:ImportVendorCache(); R:MerchantClosed() end))
     required(core:Event("UI_ERROR_MESSAGE", function(...)
         local message = select(select("#", ...), ...) -- (type, message), or just the message on older clients
         R:BuyRefused(message)
@@ -175,7 +196,16 @@ end
 
 local function slash(args)
     local cmd = (args or ""):lower():match("^%s*(%S*)")
-    if cmd == "snipe" or cmd == "sniper" then
+    if cmd == "markets" or cmd == "market" then
+        ns.MarketPanel:Open()
+    elseif cmd == "recipe" then
+        local id = ns.Market.AddRecipe(args:match("^%s*%S+%s+(.+)") or "")
+        if id then
+            ns.MarketPanel.mode, ns.MarketPanel.selected, ns.MarketPanel.job = "Recipes", id, nil
+            ns.MarketPanel.query, ns.MarketPanel.filterIndex = "", 0
+            ns.MarketPanel:Open(); ns.MarketPanel:FillJob(); ns.MarketPanel:Detail()
+        else say("Use /ahp recipe Profession | Recipe name | outputIDx1 | materialIDx2,anotherIDx1") end
+    elseif cmd == "snipe" or cmd == "sniper" then
         SP:Toggle()
     elseif cmd == "made" or cmd == "earnings" or cmd == "earned" then
         for _, line in ipairs(ns.Earnings:Report(time())) do say(line) end
@@ -194,7 +224,7 @@ local function slash(args)
             say("For this visit, use /ahp house faction, /ahp house neutral, or /ahp house auto.")
         end
     elseif cmd == "help" then
-        say("/ahp opens the calculator, /ahp snipe shows or hides the vendor sniper, /ahp made shows what the addon has made you, /ahp options opens settings. At the auction house, use the Profits tab.")
+        say("/ahp markets opens the market and craft planner, /ahp opens the calculator, /ahp snipe shows or hides the vendor sniper, /ahp made shows what the addon has made you, /ahp options opens settings. At the auction house, use the Profits tab.")
     else
         U:ToggleWindow()
     end
