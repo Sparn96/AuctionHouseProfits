@@ -220,13 +220,19 @@ function U:Build()
     search:SetPoint("LEFT", 8, 0)
     local hint = text(search, "GameFontDisableSmall")
     hint:SetPoint("LEFT", 8, 0)
-    hint:SetText("Name, item ID, or shift-click an item")
+    hint:SetText("Search items or item ID")
     search:SetScript("OnTextChanged", function(box, user)
         hint:SetShown(box:GetText() == "")
         if user then U:SetQuery(box:GetText()) end
     end)
     search:SetScript("OnEscapePressed", function(box) box:ClearFocus() end)
-    search:SetScript("OnEnterPressed", function(box) box:ClearFocus() end)
+    search:SetScript("OnEnterPressed", function(box)
+        box:ClearFocus()
+        if U.query~="" then
+            U:RefreshList()
+            if U.rows[1] then U:Select(U.rows[1].id) end
+        end
+    end)
     self.search = search
 
     local filter = control(top, "filter", "dropdown")
@@ -234,6 +240,8 @@ function U:Build()
     filter:SetPoint("LEFT", search, "RIGHT", 8, 0)
     self.filterDropdown = filter
     local filters = {
+        { value = "market", label = "Auction market" },
+        { value = "sales", label = "My sales" },
         { value = "vendor", label = "Vendor items" },
         { value = "merchant", label = "Last merchant" },
         { value = "bags", label = "My bags" },
@@ -396,7 +404,14 @@ function U:InitRow(row, data)
             if not GameTooltip then return end
             GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
             if self.data.link then GameTooltip:SetHyperlink(self.data.link) else GameTooltip:AddLine(self.data.name or "") end
-            U:ActivityLines(GameTooltip, self.data.activity, self.data.profitUnit, self.data.perDay)
+            if self.data.sale then
+                GameTooltip:AddLine(self.data.sale.qty .. " sold · " .. Money(self.data.sale.net) .. " after fees")
+            elseif self.data.lookup then
+                GameTooltip:AddLine(ns.Market.movementLabels[self.data.movement])
+                if self.data.market and not self.data.fresh then GameTooltip:AddLine("Last observed price") end
+            else
+                U:ActivityLines(GameTooltip, self.data.activity, self.data.profitUnit, self.data.perDay)
+            end
             GameTooltip:Show()
         end)
         row:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
@@ -408,7 +423,11 @@ function U:InitRow(row, data)
         name = ITEM_QUALITY_COLORS[data.quality].hex .. name .. "|r"
     end
     row.name:SetText(name)
-    if data.profitUnit then
+    if data.sale then
+        row.value:SetText(Money(data.sale.net))
+    elseif data.lookup then
+        row.value:SetText(data.market and Money(data.market) or "—")
+    elseif data.profitUnit then
         row.value:SetText(Money(data.profitUnit, true, true))
     elseif data.unitCost and not data.market then
         row.value:SetText(color(MUTED, "no price"))
@@ -517,7 +536,7 @@ function U:BuildDetail(body)
     empty:SetWidth(380)
     empty:SetWordWrap(true)
     empty:SetJustifyH("CENTER")
-    empty:SetText("Pick an item on the left.\n\nVendor items appear once you've opened a merchant. Search by name or item ID, or shift-click an item link.")
+    empty:SetText("Search by name or item ID, or select an item on the left.")
     self.empty = empty
 
     local content = CreateFrame("Frame", nil, d)
@@ -1276,7 +1295,15 @@ function U:RefreshList()
     local changed = not self.listAll and self.listChanged
     self.listAll, self.listChanged = nil, nil
     local rows = self.rows
-    if changed and rows and self.listKey == key and self:UpdateRows(changed) then
+    local lookup=self.query:find("%S") or self.filter=="market" or self.filter=="sales"
+    if lookup then
+        if self.listKey~=key or changed or self.marketRevision~=D.revision or self.marketVenue~=P:ViewVenue()
+            or self.marketMinute~=math.floor(time()/60) or self.marketFeed~=AuctionHouseProfitsMarkets then
+            rows=A.MarketList(self.query,time(),self.filter=="sales")
+            self.rows,self.listKey=rows,key
+            self.marketRevision,self.marketVenue,self.marketMinute,self.marketFeed=D.revision,P:ViewVenue(),math.floor(time()/60),AuctionHouseProfitsMarkets
+        end
+    elseif changed and rows and self.listKey == key and self:UpdateRows(changed) then
         table.sort(rows, A.Sorter(sort))
     else
         rows = A.List(self.app, self.filter, self.query, merchant, time(), sort)
@@ -1284,18 +1311,27 @@ function U:RefreshList()
     end
     self:DrawRows()
     local where = ({ vendor = "vendor items", merchant = "from the last merchant", bags = "in your bags", all = "known items" })[self.filter]
-    self.count:SetText(#rows .. " " .. (where or "items") .. " · profit/unit")
+    if self.filter=="sales" then
+        self.count:SetText(#rows.." sold items · net revenue")
+    elseif lookup then
+        local house=P:ViewVenue()
+        local venue=house=="faction" and (UnitFactionGroup("player") or "Faction") or house=="neutral" and "Blackwater"
+        self.count:SetText(#rows.." items · "..(venue and (venue.." ask / unit") or "house unidentified"))
+    else self.count:SetText(#rows .. " " .. (where or "items") .. " · profit/unit") end
     local done, total = P:QueueProgress()
     self.scanAllButton.label:SetText(done and ("Stop " .. done .. "/" .. total) or "Scan list")
-    self.scanAllButton:SetEnabled(P.ahOpen and (done ~= nil or #rows > 0))
+    self.scanAllButton:SetEnabled(P.ahOpen and (done ~= nil or (#rows > 0 and (not lookup or self.query:find("%S")~=nil))))
     local sources = P:Available()
     local labels = {}
     for _, key in ipairs(sources) do labels[#labels + 1] = P.SOURCES[key].label end
-    local all = ns.Earnings and ns.Earnings.Periods(time())[4].sum.profit
+    local periods=ns.Earnings.Periods(time())
+    local all=periods[4].sum.profit
     self.status:SetText((P.ahOpen and color(GOOD, "AH open") or color(MUTED, "AH closed")) ..
-        (#labels > 0 and color(MUTED, " · " .. table.concat(labels, ", ")) or "") ..
+        (periods[1].sum.a.n>0 and (" · Sales today "..Money(periods[1].sum.a.net)) or (#labels > 0 and color(MUTED, " · " .. table.concat(labels, ", ")) or "")) ..
         (all and (color(MUTED, " · made ") .. Money(all, true, true)) or ""))
     self:CaptionFilter()
+    if lookup and self.filter~="sales" then self:Caption(self.filterDropdown,"Auction market") end
+    self.sortDropdown:SetShown(not lookup)
     for _, o in ipairs(self.sorts or {}) do
         if o.value == sort then self:Caption(self.sortDropdown, o.label) end
     end
@@ -1314,7 +1350,8 @@ function U:RefreshDetail()
     self.content:SetShown(id ~= nil)
     self.empty:SetShown(id == nil)
     if not id then self.current = nil; return end
-    local a = A.Item(self.app, id, time())
+    local now = time()
+    local a = A.Item(self.app, id, now, ns.Market:Context(now))
     self.current = a
     local info = a.info
 
@@ -1335,8 +1372,8 @@ function U:RefreshDetail()
     end
     subParts[#subParts + 1] = count(a.bagCount) .. " in bags"
     if a.sales then
-        subParts[#subParts + 1] = "sold " .. count(a.sales.qty) .. " this week" ..
-            (a.sales.profit and (", " .. Money(a.sales.profit, true, true)) or "")
+        subParts[#subParts + 1] = "sold " .. count(a.sales.qty) .. " in 7d · net " .. Money(a.sales.net) ..
+            (a.sales.profit and (" · profit " .. Money(a.sales.profit, true, true)) or " · cost unknown")
     end
     if P.ahOpen and not P.venue then subParts = { "House unidentified. Set /ahp house neutral or /ahp house faction." } end
     self.sub:SetText(table.concat(subParts, " · "))
@@ -1404,6 +1441,7 @@ function U:RefreshDetail()
         local here = P.ahOpen and a.venue == venue and color(GOOD, "  you're here") or ""
         card.head:SetText(string.format("%s · %s%% cut", venue == "faction" and "Faction AH" or "Blackwater", cut) .. here)
         local target = a.venuePrices[venue]
+        local quote = a.quotes and a.quotes[venue]
         local source = a.priceKind == "yours" and "Your price " or "List at "
         if venue == a.venue and a.priceKind == "market" and a.market and a.market.source ~= "scan" then source = a.market.label .. " " end
         local targetLabel = target and (source .. Money(target)) or "No price for this house"
@@ -1418,7 +1456,11 @@ function U:RefreshDetail()
         else
             card.profit:SetText(color(MUTED,"Cost unknown"))
             card.line1:SetText(targetLabel)
-            card.line2:SetText("Visit a vendor or enter a cost.")
+            if quote and quote.typical then
+                card.line2:SetText("Typical " .. Money(quote.typical) .. " · " .. ns.Market.movementLabels[quote.movement])
+            else
+                card.line2:SetText("Enter a cost to estimate profit.")
+            end
         end
     end
     self.cards.neutral.frame:SetShown(a.showNeutral)

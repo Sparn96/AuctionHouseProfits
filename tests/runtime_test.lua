@@ -130,6 +130,7 @@ function StaticPopup_Show(name) popups[#popups + 1] = "show:" .. name end
 function StaticPopup_Hide(name) popups[#popups + 1] = "hide:" .. name end
 ItemLocation = { CreateFromBagAndSlot = function(_, bag, slot) return { bag = bag, slot = slot } end }
 function UnitFactionGroup() return "Horde" end
+function UnitGUID(unit) if unit=="player" then return "Player-test" end end
 C_Map = { GetBestMapForUnit = function() return 1454 end } -- Orgrimmar: faction AH
 
 local searches, posts, owned = {}, {}, {}
@@ -195,7 +196,7 @@ test("addon becomes ready and migrates v1 data", function()
     settle()
     assert(ns.App:IsReady())
     local db = AuctionHouseProfitsData
-    assert(db.version == 3 and type(db.purchases) == "table" and type(db.sales) == "table")
+    assert(db.version == 4 and type(db.purchases) == "table" and type(db.sales) == "table")
     assert(db.plans[3371].price == 20 and next(db.manual) == nil, "manual price moved to your price")
     assert(#W.errors == 0, W.errors[1])
 end)
@@ -468,7 +469,8 @@ test("filters and search", function()
     ns.UI:SetFilter("bags"); settle()
     assert(#ns.UI.listBox.rows == 1 and ns.UI.listBox.rows[1].data.id == 14047)
     ns.UI:SetFilter("vendor"); ns.UI:SetQuery("vial"); settle()
-    assert(#ns.UI.listBox.rows == 1 and ns.UI.listBox.rows[1].data.id == 3371)
+    local found=false; for _,row in ipairs(ns.UI.listBox.rows) do if row.data.id==3371 then found=true end end
+    assert(found and #ns.UI.listBox.rows>1,"partial names include market-wide matches")
     ns.UI:SetQuery("2320"); settle()
     assert(ns.UI.listBox.rows[1].data.id == 2320)
     ns.UI:SetQuery(""); settle()
@@ -574,7 +576,7 @@ test("Scan AH re-analyses only the item scanned, not the whole list", function()
     local rows = #U.rows
     assert(rows >= 3, "a list to not re-analyse: " .. rows)
     local item, seen = A.Item, {}
-    A.Item = function(app, id, now) seen[#seen + 1] = id; return item(app, id, now) end
+    A.Item = function(app, id, now, ...) seen[#seen + 1] = id; return item(app, id, now, ...) end
     U.scanButton:GetScript("OnClick")(U.scanButton); settle()
     commodity[14047][1].unitPrice = 2050
     W.event("COMMODITY_SEARCH_RESULTS_UPDATED", 14047); settle()
@@ -587,21 +589,21 @@ test("Scan AH re-analyses only the item scanned, not the whole list", function()
     for _, r in ipairs(U.rows) do if r.id == 14047 then row = r end end
     assert(row and row.market == 2049 and #U.rows == rows, "its row shows the new price")
     seen = {}
-    A.Item = function(app, id, now) seen[#seen + 1] = id; return item(app, id, now) end
+    A.Item = function(app, id, now, ...) seen[#seen + 1] = id; return item(app, id, now, ...) end
     U:Select(2320); settle()
     A.Item = item
     assert(#seen > 0, "the selected item is drawn")
     for _, id in ipairs(seen) do assert(id == 2320, "selecting an item re-analysed item " .. tostring(id)) end
     U:Select(14047); settle()
     local distinct = {}
-    A.Item = function(app, id, now) distinct[id] = true; return item(app, id, now) end
+    A.Item = function(app, id, now, ...) distinct[id] = true; return item(app, id, now, ...) end
     U:SetFilter("vendor"); settle()
     A.Item = item
     local n = 0
     for _ in pairs(distinct) do n = n + 1 end
     assert(n == #U.rows and n > 1, "changing the filter rebuilds the whole list")
     seen = {}
-    A.Item = function(app, id, now) seen[#seen + 1] = id; return item(app, id, now) end
+    A.Item = function(app, id, now, ...) seen[#seen + 1] = id; return item(app, id, now, ...) end
     W.event("BAG_UPDATE_DELAYED"); settle() -- e.g. after a buy
     A.Item = item
     assert(#seen > 0, "the selected item's bag count is redrawn")
@@ -1307,10 +1309,12 @@ end)
 test("settings changes redraw an open view", function()
     ns.UI:ToggleWindow(); settle()
     ns.UI:Select(2320); settle()
+    ns.UI:SetPlan("price", 25); settle()
     local before = ns.UI.current.faction.profit
     assert(ns.App:Set("cutFaction", 20)); settle()
     assert(ns.UI.current.faction.profit < before, "higher cut lowers profit")
     assert(ns.App:Set("cutFaction", 5)); settle()
+    ns.UI:SetPlan("price", nil); settle()
     ns.UI:ToggleWindow(); settle()
     assert(not ns.UI:IsShown())
 end)
@@ -1602,6 +1606,64 @@ test("Auctionator item tooltip appends per-house percentages and grades without 
     enabled=true; bound=true; assert(hover()=="coins1")
     for i=1,tip.lines do _G["CompareTipTextRight"..i],_G["CompareTipTextLeft"..i]=nil,nil end
     Auctionator,AuctionHouseProfitsMarkets=old,feed
+end)
+
+test("Profits searches both houses without bags and selects an exact name or item link", function()
+    local P, U, feed = ns.Prices, ns.UI, AuctionHouseProfitsMarkets
+    local last=P.lastVenue
+    P.lastVenue="faction"
+    AuctionHouseProfitsMarkets={market=P:MarketKey("faction"),houses={
+        neutral={stamp=time(),items={[7964]={"Solid Sharpening Stone",1900,3,1800,24,2,24}}},
+        faction={stamp=time(),items={[7964]={"Solid Sharpening Stone",900,8,1000,24,4,24}}}}}
+    U:ShowIn("window")
+    U:SetFilter("vendor")
+    U:SetQuery("solid sharpening stone")
+    settle()
+    U.search:GetScript("OnEnterPressed")(U.search)
+    assert(U.selected==7964 and U.rows[1].id==7964 and U.current.bagCount==0)
+    assert(U.current.venuePrices.faction==900 and U.current.venuePrices.neutral==1900)
+    assert(ns.Analysis.MarketList("|Hitem:7964|h[Solid Sharpening Stone]|h",time())[1].id==7964)
+    assert(#ns.Analysis.MarketList("no such test item XYYZ",time())==0)
+    U.window:Hide()
+    U:SetQuery(""); P.lastVenue,AuctionHouseProfitsMarkets=last,feed
+end)
+
+test("mail seller receipts reconcile both arrival orders, repeated snapshots and identical invoices", function()
+    local D=ns.Data
+    local oldSales,oldLedger,seq=D.db.sales,D.db.ledger,D.db.receiptSequence
+    D.db.sales,D.db.ledger,D.db.receiptSequence={},{},nil
+    local rows={"seller_temp_invoice","buyer","seller","seller"}
+    GetInboxNumItems=function() return #rows end
+    GetInboxHeaderInfo=function() return nil,nil,nil,nil,765,0,30 end
+    GetInboxInvoiceInfo=function(i)
+        return rows[i],"Solid Sharpening Stone",nil,800,800,5,40,nil,nil,nil,2
+    end
+    local function owned(key)
+        local sale={owner=UnitGUID("player"),id=7964,gross=800,qty=2,time=time(),cutRate=.15}
+        if D:RecordSale(key,sale) then D:RecordEarning("sale",sale,sale.time) end
+    end
+    owned(1001)
+    W.event("MAIL_SHOW"); W.event("MAIL_INBOX_UPDATE"); settle()
+    local function verify()
+        local units,gross,profit,n,net=D:SalesFor(7964)
+        assert(units==4 and gross==1600 and not profit and n==2 and net==1520)
+        local day=D:Ledger()[D.DayKey(time())].a
+        assert(day.n==2 and day.net==1520 and day.costed==0)
+    end
+    verify()
+    owned(1002); verify()
+    rows={"seller","buyer"}
+    W.event("MAIL_INBOX_UPDATE"); W.event("MAIL_CLOSED"); verify()
+    assert(D.db.sales[1001].fee==40 and D.db.sales[1002].deposit==5)
+    local list=ns.Analysis.MarketList("sharpening",time(),true)
+    assert(#list==1 and list[1].id==7964 and list[1].sale.net==1520)
+    -- An uncatalogued item still has an exact payout and a ledger entry.
+    rows={"seller"}
+    GetInboxInvoiceInfo=function() return "seller","Uncatalogued test item",nil,100,100,2,15,nil,nil,nil,1 end
+    W.event("MAIL_SHOW"); W.event("MAIL_INBOX_UPDATE"); W.event("MAIL_CLOSED")
+    assert(D:Ledger()[D.DayKey(time())].a.net==1605)
+    D.db.sales,D.db.ledger,D.db.receiptSequence=oldSales,oldLedger,seq
+    GetInboxNumItems,GetInboxHeaderInfo,GetInboxInvoiceInfo=nil,nil,nil
 end)
 
 test("no errors were reported", function()

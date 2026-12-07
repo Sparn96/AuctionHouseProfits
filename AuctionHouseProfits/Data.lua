@@ -6,7 +6,7 @@ local M = ns.Model
 local D = { readOnly = false, revision = 0 }
 ns.Data = D
 
-local SCHEMA = 3
+local SCHEMA = 4
 local SALE_DAYS = 30
 local HISTORY_DAYS, HISTORY_MAX, HISTORY_MERGE = 14, 200, 5
 local TABLES = { "items", "scans", "manual", "plans", "calibration", "purchases", "sales", "history", "standings", "watch", "ledger", "markets" }
@@ -124,8 +124,9 @@ local function sanitize(db, now)
         end
     end
     for auctionID, sale in pairs(db.sales) do
-        if not isID(auctionID) or type(sale) ~= "table" or not isID(sale.id) or not M.Number(sale.qty)
-            or not M.Number(sale.gross) or not M.Number(sale.time) or (now and sale.time < now - SALE_DAYS * 86400) then
+        if not (isID(auctionID) or (type(auctionID)=="string" and auctionID:match("^mail:%d+$")))
+            or type(sale) ~= "table" or not (isID(sale.id) or (sale.receipt and type(sale.name)=="string")) or not M.Number(sale.qty)
+            or not M.Number(sale.gross) or not M.Number(sale.time) or (now and sale.time < now - SALE_DAYS * 86400 and (not M.Number(sale.expires) or sale.expires<now)) then
             db.sales[auctionID] = nil
         end
     end
@@ -348,9 +349,32 @@ function D:PaidUnit(id)
     return p and p.qty > 0 and p.spent / p.qty or nil
 end
 
+-- Match at most one observation from the other source. Auction invoices have
+-- no auction ID. Use the seller, item, quantity, total and delivery window.
+local function counterpart(sales, sale, wantMail)
+    local best, key, distance
+    for k,other in pairs(sales) do
+        local ownerMatches=other.owner==sale.owner and sale.owner~=nil
+        if ownerMatches and other.id and other.id==sale.id and other.qty==sale.qty and other.gross==sale.gross
+            and (wantMail and type(k)=="string" or not wantMail and type(k)=="number" and not other.receipt) then
+            local a,b=other.delivered or other.time,sale.delivered or sale.time
+            local delta=math.abs(a-b)
+            if delta<=7200 and (not distance or delta<distance) then best,key,distance=other,k,delta end
+        end
+    end
+    return best,key
+end
+
 -- One record per sold auction; returns true the first time it's seen.
 function D:RecordSale(auctionID, sale)
     if self.readOnly or not isID(auctionID) or self.db.sales[auctionID] then return false end
+    local invoice,key=counterpart(self.db.sales,sale,true)
+    if invoice then
+        self.db.sales[key]=nil
+        self.db.sales[auctionID]=invoice
+        self:Touch()
+        return false
+    end
     self.db.sales[auctionID] = sale
     self:Touch()
     return true
@@ -358,15 +382,16 @@ end
 
 -- Sales of an item since a time: qty, gross, profit (nil if any cost unknown), count.
 function D:SalesFor(id, since)
-    local qty, gross, profit, n = 0, 0, 0, 0
+    local qty, gross, profit, n, net = 0, 0, 0, 0, 0
     for _, sale in pairs(self.db and self.db.sales or {}) do
         if sale.id == id and sale.time >= (since or 0) then
-            local r = M.SaleProfit(sale.gross, sale.qty, sale.unitCost, sale.cutRate)
+            local r = M.SaleProfit(sale.gross, sale.qty, sale.unitCost, sale.cutRate, sale.fee)
+            net=net+r.net
             qty, gross, n = qty + sale.qty, gross + sale.gross, n + 1
             profit = profit and r.profit and profit + r.profit or nil
         end
     end
-    return qty, gross, profit, n
+    return qty, gross, profit, n, net
 end
 
 -- Your standing with a vendor, as the game last reported it (UnitReaction).
@@ -424,8 +449,40 @@ local dateFn = date or (os and os.date)
 function D.DayKey(t) return dateFn("%Y-%m-%d", t) end
 
 local function saleEntry(sale)
-    local r = M.SaleProfit(sale.gross, sale.qty, sale.unitCost, sale.cutRate)
+    local r = M.SaleProfit(sale.gross, sale.qty, sale.unitCost, sale.cutRate, sale.fee)
     return { n = 1, units = sale.qty, gross = sale.gross, net = r.net, profit = r.profit or 0, costed = r.profit and 1 or 0 }
+end
+
+-- 'seen' is local to one inbox snapshot. Identical invoices visible at the
+-- same time get separate records. Expiry, unlike the inbox index, survives
+-- reordering and reloads; allow for the client's fractional-day precision.
+function D:RecordInvoice(sale, seen)
+    if self.readOnly then return end
+    for _,other in pairs(self.db.sales) do
+        if not seen[other] and other.receipt==sale.receipt and other.owner==sale.owner
+            and M.Number(other.expires) and math.abs(other.expires-sale.expires)<=3 then
+            seen[other]=true
+            if not other.id and sale.id then other.id=sale.id; self:Touch(); return true end
+            return false
+        end
+    end
+    local owned=counterpart(self.db.sales,sale,false)
+    if owned then
+        local old=saleEntry(owned)
+        owned.fee,owned.deposit,owned.receipt,owned.expires,owned.delivered,owned.name=
+            sale.fee,sale.deposit,sale.receipt,sale.expires,sale.delivered,sale.name
+        local new=saleEntry(owned)
+        local day=self.db.ledger[D.DayKey(owned.time)]
+        if day then M.LedgerAdd(day,"a",{net=new.net-old.net,profit=new.profit-old.profit}) end
+        seen[owned]=true
+    else
+        self.db.receiptSequence=(self.db.receiptSequence or 0)+1
+        self.db.sales["mail:"..self.db.receiptSequence]=sale
+        self:RecordEarning("sale",sale,sale.time)
+        seen[sale]=true
+    end
+    self:Touch()
+    return true
 end
 
 -- kind "snipe": { units, spent, value }; kind "sale": a sale record as

@@ -25,12 +25,15 @@ function A.Info(id)
     if live then for k, v in pairs(live) do info[k] = v end end
     info.id = id
     local catalog = AuctionHouseProfitsMarkets and AuctionHouseProfitsMarkets.catalog or ns.RecipeCatalog
-    info.name = info.name or catalog.names[id] or ("item:" .. id)
+    local feed=AuctionHouseProfitsMarkets
+    local houses=feed and feed.market==P:MarketKey("faction") and feed.houses or {}
+    local f=houses.faction and houses.faction.items[id]
+    local b=houses.neutral and houses.neutral.items[id]
+    info.name = info.name or catalog.names[id] or (f and f[1]) or (b and b[1]) or ("item:" .. id)
     if not M.Number(info.sellPrice) then
         info.sellPrice = catalog.sellback and catalog.sellback[id]
-        local feed = AuctionHouseProfitsMarkets and AuctionHouseProfitsMarkets.houses
-        if feed and not info.sellPrice then
-            local row = feed.faction.items[id] or feed.neutral.items[id]
+        if not info.sellPrice then
+            local row = f or b
             info.sellPrice = row and row[11]
         end
     end
@@ -104,7 +107,7 @@ function A.Offers(rules, vendors)
 end
 
 -- Full analysis for one item.
-function A.Item(app, id, now)
+function A.Item(app, id, now, marketContext)
     now = now or time()
     local rules = ns.Rules(app)
     local info = A.Info(id)
@@ -143,6 +146,22 @@ function A.Item(app, id, now)
     out.levelsAge = out.levels and now - scan.time or nil
     out.listed = scan and scan.qty
 
+    if marketContext then
+        out.quotes = {}
+        for _, house in ipairs(M.VENUES) do
+            out.quotes[house] = ns.Market.Quote(marketContext, id, house)
+        end
+        local quote = out.quotes[P:ViewVenue()]
+        if quote and quote.stamp and app:Get("priceSource") == "auto" and not (out.market and out.market.source == "manual") then
+            out.market = quote and quote.ask and quote.fresh and {
+                source = quote.source == "local scan" and "scan" or "house", label = "Market ask", price = quote.ask, age = now - quote.stamp,
+            } or nil
+            out.levels = quote and quote.fresh and quote.levels or nil
+            out.levelsAge = out.levels and now - quote.stamp or nil
+            out.listed = quote and quote.stock
+        end
+    end
+
     -- The price everything is evaluated at: yours, else 1c under the
     -- cheapest other seller, else the market price.
     local copper = ns.Post.CopperAllowed()
@@ -160,8 +179,8 @@ function A.Item(app, id, now)
     out.listQty = out.stackSize * out.stacks
     out.paidUnit = D:PaidUnit(id)
     out.bagCount = A.BagCount(id)
-    local sold, gross, profit, n = D:SalesFor(id, now - 7 * 86400)
-    out.sales = n > 0 and { qty = sold, gross = gross, profit = profit, count = n } or nil
+    local sold, gross, profit, n, net = D:SalesFor(id, now - 7 * 86400)
+    out.sales = n > 0 and { qty = sold, gross = gross, net=net, profit = profit, count = n } or nil
 
     local deposit = {
         faction = M.FormulaDeposit(rules, info.sellPrice, out.stackSize, out.duration, "faction"),
@@ -180,7 +199,14 @@ function A.Item(app, id, now)
     out.venuePrices = {}
     for _, venue in ipairs(M.VENUES) do
         local book = D:Scan(id, venue)
-        if out.priceKind == "yours" or (venue == out.venue and out.price) then
+        local quote = out.quotes and out.quotes[venue]
+        if out.priceKind == "yours" then
+            out.venuePrices[venue] = out.price
+        elseif quote then
+            if quote.fresh and quote.ask then
+                out.venuePrices[venue] = M.Undercut(quote.levels, copper) or quote.ask
+            end
+        elseif venue == out.venue and out.price then
             out.venuePrices[venue] = out.price
         elseif book and book.qty ~= 0 then
             out.venuePrices[venue] = M.Undercut(book.levels, copper) or book.price
@@ -318,6 +344,69 @@ local SORTS = {
     end),
 }
 function A.Sorter(sort) return SORTS[sort] or SORTS.day end
+
+-- Build a name-only index. Typing a query must not request client item data,
+-- compute vendor costs or inspect the player's bags for the entire market.
+function A.MarketNames(c)
+    local names={}
+    for id,name in pairs(c.catalog.names) do names[id]=name end
+    for _,r in pairs(c.catalog.recipes or {}) do
+        if r[3]>0 and not names[r[3]] then names[r[3]]=r[1] end
+    end
+    for _,h in ipairs(ns.Market.houses) do
+        for id,row in pairs(c.public[h] and c.public[h].items or {}) do names[id]=row[1] or names[id] or false end
+        local book=c.books[h]
+        for id in pairs(book and book.scans or {}) do names[id]=names[id] or false end
+        for id in pairs(book and book.auctionatorScan and book.auctionatorScan.items or {}) do names[id]=names[id] or false end
+    end
+    for id,item in pairs(D.db.items) do names[id]=item.name or names[id] or false end
+    for _, source in ipairs({bagItemIDs(), D.db.manual, D.db.plans, D.db.auctionatorVendors or {}}) do
+        for id in pairs(source) do names[id]=names[id] or false end
+    end
+    for _,sale in pairs(D.db.sales) do if sale.id then names[sale.id]=sale.name or names[sale.id] or false end end
+    return names
+end
+
+function A.MarketList(query, now, salesOnly)
+    local c=ns.Market:Context(now)
+    local names=A.MarketNames(c)
+    local q=query:lower():match("^%s*(.-)%s*$")
+    local want=tonumber(q) or itemIDFromLink(query)
+    if want and want>0 and want==math.floor(want) then names[want]=names[want] or ("item:"..want) end
+    local house=P:ViewVenue()
+    local results,sold={},{}
+    if salesOnly then
+        for _, sale in pairs(D.db.sales) do
+            if sale.id then
+                local total = sold[sale.id] or {time=0, qty=0, net=0}
+                local r = M.SaleProfit(sale.gross, sale.qty, sale.unitCost, sale.cutRate, sale.fee)
+                total.time = math.max(total.time, sale.time)
+                total.qty, total.net = total.qty + sale.qty, total.net + r.net
+                sold[sale.id] = total
+            end
+        end
+    end
+    for id,known in pairs(names) do
+        local name=known or (C_Item.GetItemNameByID and C_Item.IsItemDataCachedByID and C_Item.IsItemDataCachedByID(id) and C_Item.GetItemNameByID(id)) or ("item:"..id)
+        local lower=name:lower()
+        if (not salesOnly or sold[id]) and (q=="" or id==want or lower:find(q,1,true)) then
+            local quote=house and ns.Market.Quote(c,id,house) or {}
+            local item=D.db.items[id] or {}
+            local relevance=(id==want or lower==q) and 1 or lower:sub(1,#q)==q and 2 or 3
+            results[#results+1]={id=id,name=name,link=item.link,icon=item.icon,quality=item.quality,
+                lookup=true,market=quote.ask,movement=quote.movement or 0,volume=quote.flowFresh and quote.volume or 0,
+                fresh=quote.fresh,relevance=relevance,sale=sold[id],soldAt=sold[id] and sold[id].time}
+        end
+    end
+    table.sort(results,function(a,b)
+        if a.relevance~=b.relevance then return a.relevance<b.relevance end
+        if salesOnly and a.soldAt~=b.soldAt then return a.soldAt>b.soldAt end
+        if a.volume~=b.volume then return a.volume>b.volume end
+        if a.name~=b.name then return a.name<b.name end
+        return a.id<b.id
+    end)
+    return results
+end
 
 -- filter: "vendor" | "bags" | "all" | "merchant"; query: name text, id or link.
 function A.List(app, filter, query, merchantName, now, sort)

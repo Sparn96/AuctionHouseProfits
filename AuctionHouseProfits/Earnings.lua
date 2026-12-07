@@ -54,6 +54,7 @@ local function breakdown(sum)
     else
         lines[#lines + 1] = "Vendor sniper: nothing bought yet."
     end
+    if a.n>0 then lines[#lines+1]="Auction revenue after fees: "..U.Money(a.net).." ("..plural(a.units,"unit","units")..")" end
     if a.costed > 0 then
         lines[#lines + 1] = string.format("Auction sales: %s with a known cost: %s",
             plural(a.costed, "sale", "sales"), made(sum.sales))

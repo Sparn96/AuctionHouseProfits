@@ -136,7 +136,7 @@ end
 local function isCommodity(itemKey)
     if not C_AuctionHouse.GetItemKeyInfo then return nil end
     local info = C_AuctionHouse.GetItemKeyInfo(itemKey)
-    return type(info) == "table" and info.isCommodity or nil
+    if type(info) == "table" then return info.isCommodity end
 end
 
 -- Read the owned-auctions list Blizzard just refreshed. Sold rows become sale
@@ -159,9 +159,10 @@ function S:OnOwnedAuctions(app, now)
             -- Sold rows show the total sale; live commodity rows a unit price
             -- (in game: "Sold: Fine Thread x3  2s 94c" beside "x7  98c").
             if a.status == sold then
+                if M.Number(a.bidAmount) and a.bidAmount > 0 then amount = a.bidAmount end
                 o.sold, o.soldGross = o.sold + a.quantity, o.soldGross + (amount or 0)
                 if cutRate and amount and M.Number(a.auctionID) then
-                    local sale = { id = id, qty = a.quantity, gross = amount, time = now,
+                    local sale = { id = id, qty = a.quantity, gross = amount, time = now, owner = UnitGUID("player"),
                         unitCost = (A.CostBasis(app, id, now)), cutRate = cutRate }
                     if D:RecordSale(a.auctionID, sale) then D:RecordEarning("sale", sale, now) end
                 end

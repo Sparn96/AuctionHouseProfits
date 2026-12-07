@@ -1,7 +1,7 @@
 local ADDON, ns = ...
 local M, D, P, R, U, T = ns.Model, ns.Data, ns.Prices, ns.Merchant, ns.UI, ns.AuctionTab
 local S, B, N, SP, MB = ns.Post, ns.AuctionsBar, ns.Snipe, ns.SnipePanel, ns.MerchantBuy
-local VERSION = "0.5.1-fork.6"
+local VERSION = "0.5.1-fork.7"
 
 -- WoW Forever only (interface 16001). Other clients have different AH rules.
 local interface = select(4, GetBuildInfo())
@@ -116,6 +116,7 @@ app:OnReady(function()
     D:Load(time())
     R:ImportVendorCache()
     attachAuctionator()
+    ns.MailSales:Attach(core, publish)
     P:Attach(core)
     P.after = function(delay, key, fn) core:After(delay, key, fn) end
     P:OnChange(function(id)

@@ -528,8 +528,8 @@ end
 
 -- What one sale actually made: gross buyout less the cut, less what the
 -- units cost. The deposit comes back on a sale, so it isn't counted.
-function M.SaleProfit(gross, qty, unitCost, cutRate)
-    local cut = floor(gross * (cutRate or 0))
+function M.SaleProfit(gross, qty, unitCost, cutRate, invoiceFee)
+    local cut = invoiceFee or floor(gross * (cutRate or 0))
     local net = gross - cut
     local cost = M.Number(unitCost) and unitCost * qty or nil
     return { gross = gross, cut = cut, net = net, cost = cost, profit = cost and net - cost or nil }
